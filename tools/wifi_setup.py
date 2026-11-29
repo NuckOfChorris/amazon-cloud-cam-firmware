@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Give the camera its Wi-Fi network. RUN THIS YOURSELF, in your own terminal
+"""SUPERSEDED (30 Nov 2026): from image bench22 on, Wi-Fi networks are stored
+through the control service (POST /wifi; from Home Assistant: Configure > Add
+a Wi-Fi network), and kept by wifid in /data/bench/wifi. This tool wrote the
+older place, /data/misc/wifi/bench/wpa.conf, which nothing reads any more.
+It stops at once; the text below is kept for the record.
+
+Give the camera its Wi-Fi network. RUN THIS YOURSELF, in your own terminal
 (PowerShell or cmd): it asks for the Wi-Fi password, and nobody else should
 see that.
 
@@ -27,6 +33,10 @@ new Wi-Fi address.
 
 NOT YET PROVEN ON A NETWORK (28 Nov 2026): the antenna was not connected.
 """
+import sys
+
+sys.exit(__doc__.split("Give the camera its Wi-Fi network.")[0].strip())
+
 import getpass
 import hashlib
 import os

@@ -8,11 +8,12 @@ library Home Assistant uses), through wifi_client.py.
     pi_wifi_test.py [<wifid-host> [<speakd-host>]]
 
 No radio is involved anywhere. Every login, network name and password in
-here is made up for the test. About a minute and a half.
+here is made up for the test. About three minutes.
 """
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import stat
@@ -73,7 +74,7 @@ def read(name):
         return None
 
 
-def wait_seq(n, seconds=8):
+def wait_seq(n, seconds=10):
     end = time.time() + seconds
     while time.time() < end:
         if status().get("seq") == str(n):
@@ -82,12 +83,29 @@ def wait_seq(n, seconds=8):
     return status()
 
 
-def start_wifid(owner=None):
+def applied():
+    try:
+        return open(T + "/apply.log").read()
+    except OSError:
+        return ""
+
+
+def wait_applied(text, seconds=8):
+    end = time.time() + seconds
+    while time.time() < end and applied() != text:
+        time.sleep(0.2)
+    return applied()
+
+
+def start_wifid(owner=None, no_cable=False):
     stop("wifid")
     if os.path.exists(T + "/status/status"):
         os.remove(T + "/status/status")
+    env = dict(os.environ)
+    if no_cable:
+        env["WIFID_NO_CABLE"] = "1"
     procs["wifid"] = subprocess.Popen([WIFID, T + "/state/wifi-request", str(os.getuid() if owner is None else owner),
-                                       T + "/wifi", T + "/status", T + "/apply", T + "/wpa_cli", str(os.getuid())])
+                                       T + "/wifi", T + "/status", T + "/apply", T + "/wpa_cli", str(os.getgid())], env=env)
     for _ in range(50):
         if os.path.exists(T + "/status/status"):
             break
@@ -99,7 +117,7 @@ def start_speakd(with_wifi=True):
     args = [SPEAKD, str(PORT), T + "/test.conf", "0", "/bin/true", T + "/settings", T + "/unit.info", "18554",
             T + "/state/stream", T + "/keyd", T + "/update/incoming", T + "/nostatus"]
     if with_wifi:
-        args += [T + "/state/wifi-request", T + "/status/status"]
+        args += [T + "/state/wifi-request", T + "/status/status", T + "/motion-state"]
     procs["speakd"] = subprocess.Popen(args, stderr=open(T + "/speakd.log", "a"))
     time.sleep(0.7)
 
@@ -123,8 +141,14 @@ def request(line, mode=0o600):
     os.rename(tmp, T + "/state/wifi-request")
 
 
+def connected(index, name):
+    open(T + "/wpa-status", "w").write(f"ssid={name}\nid={index}\nwpa_state=COMPLETED\nip_address=192.0.2.77\n")
+    open(T + "/wpa-signal_poll", "w").write("RSSI=-61\n")
+    time.sleep(6.5)
+
+
 shutil.rmtree(T, ignore_errors=True)
-for d in ("settings", "state", "wifi", "update"):
+for d in ("settings", "state", "update"):
     os.makedirs(os.path.join(T, d))
 open(T + "/test.conf", "w").write("cam:" + hashlib.md5(f"cam:cloudcam:{PW}".encode()).hexdigest() + "\n")
 open(T + "/unit.info", "w").write("id=a0b1c2d3e4f5\nname=cloudcam-test01\nfirmware=benchtest\n")
@@ -137,7 +161,9 @@ os.chmod(T + "/wpa_cli", 0o755)
 start_wifid()
 start_speakd()
 
-# ---------------------------------------------------------------- nothing stored
+# ---------------------------------------------------------------- the directory, and nothing stored
+check("wifid made its directory (no writing for others) and the sockets place in it",
+      stat.S_IMODE(os.stat(T + "/wifi").st_mode) == 0o750 and stat.S_IMODE(os.stat(T + "/wifi/sockets").st_mode) == 0o770)
 s, body = client("get")
 j = json.loads(body) if s == 200 else {}
 check("GET /wifi with nothing stored: off, no networks, room for 4, a key", s == 200 and j.get("state") == "off" and
@@ -149,8 +175,8 @@ check("no wpa.conf yet", read("wpa.conf") is None)
 s, body = client("add", "Home Net", "correct horse battery", "NZ")
 check("POST /wifi add: 202", s == 202, f"{s} {body}")
 st = wait_seq(1)
-check("wifid stored it", st.get("result") == "stored" and st.get("count") == "1" and st.get("ssid0") == hexname("Home Net") and
-      st.get("country") == "NZ", str(st))
+check("wifid stored it, and says so BEFORE it touches the link", st.get("result") == "stored" and st.get("count") == "1" and
+      st.get("ssid0") == hexname("Home Net") and st.get("country") == "NZ" and applied() == "", f"{st} {applied()!r}")
 conf = read("wpa.conf") or ""
 check("wpa.conf: the network with the WPA2 key worked out from the password, the country, priority 4",
       f"ssid={hexname('Home Net')}\n" in conf and f"psk={psk('Home Net', 'correct horse battery')}\n" in conf and
@@ -158,16 +184,16 @@ check("wpa.conf: the network with the WPA2 key worked out from the password, the
       conf.count("network={") == 1 and f"ctrl_interface={T}/wifi/sockets" in conf, conf)
 check("the password itself is nowhere on the camera's side", "correct horse" not in conf and "correct horse" not in (read("networks") or "")
       and "correct horse" not in open(T + "/status/status").read())
-m = os.stat(T + "/wifi/networks").st_mode
-check("our list of networks is readable by root alone; wpa.conf by the wifi user's group",
-      stat.S_IMODE(m) == 0o600 and stat.S_IMODE(os.stat(T + "/wifi/wpa.conf").st_mode) == 0o660)
-check("the apply command was run with \"on\"", open(T + "/apply.log").read() == "on\n")
+check("our list is readable by root alone; wpa.conf by its group, written by nobody else; nothing left beside them",
+      stat.S_IMODE(os.stat(T + "/wifi/networks").st_mode) == 0o600 and stat.S_IMODE(os.stat(T + "/wifi/wpa.conf").st_mode) == 0o640 and
+      sorted(os.listdir(T + "/wifi")) == ["networks", "sockets", "wpa.conf"], str(os.listdir(T + "/wifi")))
+check("two seconds later the apply command is run with \"on\"", wait_applied("on\n") == "on\n", repr(applied()))
 s, body = client("get")
 j = json.loads(body)
 check("GET /wifi: the network's name, no key of it anywhere", j["networks"] == [hexname("Home Net")] and j["seq"] == 1 and
       j["result"] == "stored" and j["country"] == "NZ" and psk("Home Net", "correct horse battery") not in body, body)
 
-s, body = client("add", "Phone hotspot", "another password 1")
+client("add", "Phone hotspot", "another password 1")
 st = wait_seq(2)
 conf = read("wpa.conf")
 check("a second network: preferred (first, priority 4), the first one behind it (priority 3), country kept",
@@ -175,36 +201,41 @@ check("a second network: preferred (first, priority 4), the first one behind it 
       conf.index(hexname("Phone hotspot")) < conf.index(hexname("Home Net")) and conf.count("network={") == 2 and
       "priority=4" in conf and "priority=3" in conf and "country=NZ" in conf, f"{st} {conf}")
 
-s, body = client("add", "Home Net", "a new password for it")
+client("add", "Home Net", "correct horse battery")
 st = wait_seq(3)
 conf = read("wpa.conf")
-check("a stored network again, with a new password: moved to the front, its key replaced, still two networks",
-      st.get("ssid0") == hexname("Home Net") and st.get("count") == "2" and psk("Home Net", "a new password for it") in conf and
-      psk("Home Net", "correct horse battery") not in conf and conf.count("network={") == 2, f"{st} {conf}")
+check("the very same name and password again: only moved to the front, still two entries",
+      st.get("ssid0") == hexname("Home Net") and st.get("count") == "2" and conf.count("network={") == 2, f"{st}")
 
-client("add", "Third", "third password")
-client_seq = wait_seq(4)
+client("add", "Home Net", "a new password for it")
+st = wait_seq(4)
+conf = read("wpa.conf")
+check("a stored name with ANOTHER password: a second entry in front, the old key still there (a mistake cannot cut it off)",
+      st.get("count") == "3" and st.get("ssid0") == hexname("Home Net") and st.get("ssid1") == hexname("Home Net") and
+      psk("Home Net", "a new password for it") in conf and psk("Home Net", "correct horse battery") in conf and
+      conf.index(psk("Home Net", "a new password for it")) < conf.index(psk("Home Net", "correct horse battery")), f"{st}")
+
 client("add", "Fourth", "fourth password")
 st = wait_seq(5)
-check("four networks", st.get("count") == "4" and st.get("ssid0") == hexname("Fourth") and (read("wpa.conf") or "").count("network={") == 4, str(st))
+check("four entries", st.get("count") == "4" and st.get("ssid0") == hexname("Fourth") and (read("wpa.conf") or "").count("network={") == 4, str(st))
 before = read("wpa.conf")
 s, body = client("add", "Fifth", "fifth password")
 st = wait_seq(6)
 check("a fifth: refused, nothing changed", s == 202 and "take one away" in st.get("result", "") and st.get("count") == "4" and
       read("wpa.conf") == before, str(st))
-s, body = client("add", "Fourth", "fourth password again")
-st = wait_seq(7)
-check("but one of the four can still be given a new key", st.get("result") == "stored" and st.get("count") == "4" and
-      psk("Fourth", "fourth password again") in read("wpa.conf"), str(st))
+s, body = client("stale", "Sixth", "sixth password")
+check("a request made for an earlier state of the list (or sent again): 409, nothing handed on",
+      s == 409 and status().get("seq") == "6" and not os.path.exists(T + "/state/wifi-request"), f"{s} {body}")
+seq = 6
 
 # ---------------------------------------------------------------- how Wi-Fi is
-open(T + "/wpa-status", "w").write(f"bssid=02:00:00:00:00:01\nfreq=2437\nssid=Home Net\nid=1\nmode=station\n"
+open(T + "/wpa-status", "w").write("bssid=02:00:00:00:00:01\nfreq=2437\nssid=Home Net\nid=1\nmode=station\n"
                                    "wpa_state=COMPLETED\nip_address=192.0.2.77\naddress=02:00:00:00:00:02\n")
 open(T + "/wpa-signal_poll", "w").write("RSSI=-61\nLINKSPEED=72\nNOISE=9999\nFREQUENCY=2437\n")
 time.sleep(7)
 s, body = client("get")
 j = json.loads(body)
-check("connected: state completed, which stored network, the address, the signal",
+check("connected: state completed, which stored entry, the address, the signal",
       j["state"] == "completed" and j["current"] == 1 and j["address"] == "192.0.2.77" and j["signal"] == -61, body)
 open(T + "/wpa-status", "w").write("wpa_state=SCANNING\naddress=02:00:00:00:00:02\n")
 time.sleep(7)
@@ -220,51 +251,111 @@ try:
 except ValueError:
     j = None
 check("whatever wpa_cli says, GET /wifi stays valid JSON", s == 200 and j is not None, body)
+open(T + "/wpa_cli-hang", "w").write("#!/bin/sh\nsleep 600\n")
 os.remove(T + "/wpa-status")
 time.sleep(7)
 check("wpa_supplicant not answering: off", json.loads(client("get")[1])["state"] == "off")
 
-# ---------------------------------------------------------------- taking away
-s, body = client("remove", "Third")
-st = wait_seq(8)
+# ---------------------------------------------------------------- taking away (a cable is there: the Pi has one)
+# entries now: Fourth, Home Net (new key), Home Net (old key), Phone hotspot
+connected(1, "Home Net")
+s, body = client("remove", "Home Net")
+seq += 1
+st = wait_seq(seq)
 conf = read("wpa.conf")
-check("remove: gone from the list and from wpa.conf, the others keep their order", st.get("result") == "removed" and
-      st.get("count") == "3" and hexname("Third") not in conf and conf.count("network={") == 3 and
-      st.get("ssid0") == hexname("Fourth") and st.get("ssid1") == hexname("Home Net"), f"{st}")
+check("remove a name stored twice while connected through the newer: the OTHER entry goes, the one in use stays",
+      st.get("result") == "removed" and st.get("count") == "3" and psk("Home Net", "a new password for it") in conf and
+      psk("Home Net", "correct horse battery") not in conf, f"{st}")
+os.remove(T + "/wpa-status")
+time.sleep(6.5)
 s, body = client("remove", "Never stored")
-st = wait_seq(9)
+seq += 1
+st = wait_seq(seq)
 check("remove a network that is not stored: said so, nothing changed", "no such network" in st.get("result", "") and
       read("wpa.conf") == conf, str(st))
+time.sleep(2.5)
 open(T + "/apply.log", "w").close()
-for i, name in enumerate(("Fourth", "Home Net", "Phone hotspot")):
+for name in ("Fourth", "Home Net", "Phone hotspot"):
     client("remove", name)
-    st = wait_seq(10 + i)
-check("the last one removed: no wpa.conf any more, the apply command run with \"off\"", st.get("count") == "0" and
-      read("wpa.conf") is None and open(T + "/apply.log").read() == "on\non\noff\n", f"{st} {open(T + '/apply.log').read()!r}")
-seq = 12
+    seq += 1
+    st = wait_seq(seq)
+    time.sleep(2.6)
+check("with a cable, the last one can be removed too: no wpa.conf any more, the apply command run with \"off\"",
+      st.get("count") == "0" and read("wpa.conf") is None and applied() == "on\non\noff\n", f"{st} {applied()!r}")
+check("and no key is left in our list file", not re.search("[0-9a-f]{64}", read("networks") or ""), repr(read("networks")))
+
+# ---------------------------------------------------------------- taking away without a cable
+start_wifid(no_cable=True)
+seq = 0
+client("add", "Home Net", "correct horse battery")
+seq += 1
+wait_seq(seq)
+s, body = client("remove", "Home Net")
+seq += 1
+st = wait_seq(seq)
+check("no cable: the only network stored is not taken away", "only network" in st.get("result", "") and st.get("count") == "1" and
+      read("wpa.conf") is not None, str(st))
+client("add", "Phone hotspot", "another password 1")
+seq += 1
+wait_seq(seq)
+connected(1, "Home Net")
+s, body = client("remove", "Home Net")
+seq += 1
+st = wait_seq(seq)
+check("no cable: the network the camera is connected through is not taken away", "connected through it" in st.get("result", "") and
+      st.get("count") == "2", str(st))
+s, body = client("remove", "Phone hotspot")
+seq += 1
+st = wait_seq(seq)
+check("no cable: a network that is not in use can go", st.get("result") == "removed" and st.get("count") == "1" and
+      st.get("ssid0") == hexname("Home Net"), str(st))
+client("add", "Home Net", "a typing mistake")
+seq += 1
+st = wait_seq(seq)
+connected(1, "Home Net")
+s, body = client("remove", "Home Net")
+seq += 1
+st = wait_seq(seq)
+check("no cable: after a mistyped new password for the network in use, remove takes the mistyped entry, not the working one",
+      st.get("result") == "removed" and st.get("count") == "1" and psk("Home Net", "correct horse battery") in read("wpa.conf") and
+      psk("Home Net", "a typing mistake") not in read("wpa.conf"), f"{st}")
+os.remove(T + "/wpa-status")
 
 # ---------------------------------------------------------------- what must be refused
 s, body = client("wrongkey", "Home Net", "correct horse battery")
 check("sealed to another key: 400, nothing handed on", s == 400 and status().get("seq") == str(seq), f"{s} {body}")
 s, body = client("raw", "zz\\nyy\\nxx\\n")
 check("not hexadecimal: 400", s == 400, f"{s} {body}")
-s, body = client("plain", "add\\n../../etc/passwd\\n" + "a" * 64)
+s, body = client("plain", "add\\nSEQ\\n../../etc/passwd\\n" + "a" * 64)
 check("sealed properly but with characters that do not belong: 400, nothing handed on", s == 400 and status().get("seq") == str(seq), f"{s} {body}")
-s, body = client("plain", "add\\n" + "61" * 60 + "\\n" + "a" * 64 + "\\nNZ")
+s, body = client("plain", "add\\nSEQ\\n" + "61" * 60 + "\\n" + "a" * 64 + "\\nNZ")
 check("sealed properly but too long: 400, nothing handed on", s == 400 and status().get("seq") == str(seq), f"{s} {body}")
+s, body = client("plain", "add\\n" + "6162" + "\\n" + "a" * 64)
+check("sealed properly but without the list's number: refused, nothing handed on", s in (400, 409) and status().get("seq") == str(seq), f"{s} {body}")
+s, body = client("plain", "user\\na password of sorts")
+check("a claim's plaintext sent to /wifi: 400", s == 400, f"{s} {body}")
 out = subprocess.run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", BASE + "/wifi"], capture_output=True, text=True).stdout
 check("GET /wifi without login: 401", out == "401", out)
+stop("wifid")
+request("add 6162 " + "ab" * 32 + "\n")
+s, body = client("add", "Other", "other password")
+check("a second request while one is still waiting: 409, the waiting one untouched",
+      s == 409 and open(T + "/state/wifi-request").read().startswith("add 6162"), f"{s} {body}")
+os.remove(T + "/state/wifi-request")
 
 
 def refused(label, line, word="not a request"):
     global seq
+    before = (status().get("count"), read("wpa.conf"), read("networks"))
     request(line)
     seq += 1
     st = wait_seq(seq)
-    check(f"wifid, {label}: refused, nothing stored", word in st.get("result", "") and st.get("count") == "0" and
-          read("wpa.conf") is None and not os.path.lexists(T + "/state/wifi-request"), str(st))
+    check(f"wifid, {label}: refused, nothing changed", word in st.get("result", "") and
+          (st.get("count"), read("wpa.conf"), read("networks")) == before and not os.path.lexists(T + "/state/wifi-request"), str(st))
 
 
+start_wifid()
+seq = 0
 K = "ab" * 32
 refused("a name that is not hexadecimal", f"add zz {K}\n")
 refused("a name of an odd number of digits", f"add 616 {K}\n")
@@ -282,26 +373,66 @@ refused("no line end", f"add 6162 {K}")
 refused("a zero byte in it", f"add 6162 {K}\0\n")
 refused("far too long", "add " + "61" * 200 + "\n", "not a request from")
 os.symlink("/etc/hostname", T + "/state/wifi-request")
-time.sleep(2.5)
-check("wifid, a link in place of the request: taken away, nothing stored", not os.path.lexists(T + "/state/wifi-request") and
-      status().get("count") == "0", str(status()))
+seq += 1
+st = wait_seq(seq)
+check("wifid, a link in place of the request: taken away, nothing changed", not os.path.lexists(T + "/state/wifi-request") and
+      "not a request from" in st.get("result", ""), str(st))
+os.mkdir(T + "/state/wifi-request")
+open(T + "/state/wifi-request/x", "w").write("x")
+time.sleep(4.5)
+st = status()
+log = open(T + "/status/log").read()
+check("wifid, a directory with something in it in place of the request: said once that the place is blocked, not once a second",
+      "blocked" in st.get("result", "") and log.count("blocked") == 1 and st.get("seq") == str(seq + 1), f"{st} {log.count('blocked')}")
+shutil.rmtree(T + "/state/wifi-request")
+seq += 1
+time.sleep(1.5)
+refused("and requests are taken again afterwards (a bad one)", f"format 6162 {K}\n")
 start_wifid(owner=os.getuid() + 1)
 request(f"add 6162 {K}\n")
 st = wait_seq(1)
 check("wifid, a request that is not the control service's: refused", "not a request from" in st.get("result", "") and
-      st.get("count") == "0" and read("wpa.conf") is None, str(st))
+      hexname("ab") not in (read("networks") or ""), str(st))
 
-# ---------------------------------------------------------------- what is stored outlasts a restart
+# ---------------------------------------------------------------- restarts, and files that are not as they should be
 start_wifid()
-client("add", "Home Net", "correct horse battery", "NZ")
+client("add", "Phone hotspot", "another password 1", "NZ")
 wait_seq(1)
-client("add", "Phone hotspot", "another password 1")
-wait_seq(2)
 start_wifid()
 st = status()
-check("after a restart of wifid: both networks and the country are still there, in order",
+check("after a restart of wifid: the networks and the country are still there, in order",
       st.get("count") == "2" and st.get("ssid0") == hexname("Phone hotspot") and st.get("ssid1") == hexname("Home Net") and
       st.get("country") == "NZ" and st.get("seq") == "0", str(st))
+stop("wifid")
+good = read("wpa.conf")
+open(T + "/wifi/wpa.conf", "w").write("something else entirely\n")
+start_wifid()
+check("at a start, wpa.conf is made again from our list (the two cannot stay apart)", read("wpa.conf") == good)
+stop("wifid")
+listed = read("networks")
+os.remove(T + "/wifi/networks")
+os.mkfifo(T + "/wifi/networks")
+start_wifid()
+check("a pipe in place of our list: wifid starts all the same, with nothing stored, and is not stuck",
+      status().get("count") == "0" and procs["wifid"].poll() is None, str(status()))
+stop("wifid")
+os.remove(T + "/wifi/networks")
+open(T + "/wifi/networks", "w").write(listed)
+os.chmod(T + "/wifi/networks", 0o600)
+shutil.copy(T + "/wpa_cli", T + "/wpa_cli.good")
+open(T + "/wpa_cli", "w").write("#!/bin/sh\nsleep 600\n")
+t0 = time.time()
+start_wifid()
+request(f"remove {hexname('Phone hotspot')}\n")
+end = time.time() + 60
+while time.time() < end and status().get("seq") != "1":
+    time.sleep(0.5)
+check("a wpa_cli that never answers does not stop wifid for good (it is ended after its time)",
+      status().get("seq") == "1" and time.time() - t0 < 60, f"{status()} {time.time() - t0:.0f} s")
+stop("wifid")
+subprocess.run(["pkill", "-f", T + "/wpa_cli"], capture_output=True)
+shutil.copy(T + "/wpa_cli.good", T + "/wpa_cli")
+start_wifid()
 start_speakd(with_wifi=False)
 s, body = client("get")
 check("speakd without the Wi-Fi arguments: 503", s == 503, f"{s} {body}")

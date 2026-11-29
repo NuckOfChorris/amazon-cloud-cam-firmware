@@ -65,8 +65,11 @@
  *     for ten seconds after the detector's last "motion" frame: whoever
  *     asks every few seconds does not miss a short movement.
  *   - holds the state at "no motion" for a few seconds after night vision
- *     changes between day and night: the filter moving and the infrared
- *     LEDs coming on are not something moving in the room.
+ *     changes between day and night, and after that until the detector has
+ *     said "still" once: the filter moving and the infrared LEDs coming on
+ *     are not something moving in the room.
+ * The state file must lie in a directory that only root can write: this
+ * program is root. It is made new each time and never opened through a link.
  *
  * Linked against the camera's own libraries (bionic); see bionic_crt.h and
  * build.sh. Messages go to stderr so that stdout can carry data (fdsink fd=1).
@@ -111,6 +114,7 @@ unsigned int gst_buffer_extract(void *buffer, unsigned int offset, void *dest, u
 int clock_gettime(int clock, long *seconds_and_nanoseconds);
 int rename(const char *from, const char *to);
 int fchmod(int fd, unsigned int mode);
+int unlink(const char *path);
 
 /* from libgc6500util.so */
 void *gc6500_create_context(void);
@@ -387,7 +391,12 @@ static void motion_write(const char *file, int on, unsigned int count, long chan
 	while (*q && p < tmp + sizeof(tmp) - 5)
 		*p++ = *q++;
 	strcpy(p, ".new");
-	fd = open(tmp, 0x301, 0644);	/* write, create, truncate (MIPS) */
+	/* a new file every time, and never through a link: whatever stands at
+	 * that name is taken away first, and the open refuses to follow one.
+	 * (The directory is root's anyway, see native/rtsp-init.sh.)
+	 * MIPS: write 1, create 0x100, exclusive 0x400, no link 0x20000. */
+	unlink(tmp);
+	fd = open(tmp, 0x20501, 0644);
 	if (fd < 0)
 		return;
 	fchmod(fd, 0644);	/* whatever the mask is: the control service, not root, reads this */
@@ -398,7 +407,7 @@ static void motion_write(const char *file, int on, unsigned int count, long chan
 
 static void follow_motion(GstElement *pipe, const char *sensitivity_file, const char *state_file, int tick)
 {
-	static int sensitivity = -1, shown = -1, last_nv = -1, quiet, hold, silent, since_write;
+	static int sensitivity = -1, shown = -1, last_nv = -1, quiet, hold, silent, since_write, armed = 1;
 	static unsigned int count, seen_records;
 	static long changed;
 	int want, nv = 0, on;
@@ -431,6 +440,7 @@ static void follow_motion(GstElement *pipe, const char *sensitivity_file, const 
 		if (last_nv >= 0 && nv != last_nv) {
 			quiet = MOTION_QUIET_AFTER_NV;
 			hold = 0;
+			armed = 0;	/* and not again until the detector has said "still" once */
 		}
 		last_nv = nv;
 	}
@@ -443,7 +453,9 @@ static void follow_motion(GstElement *pipe, const char *sensitivity_file, const 
 	} else if (silent < MOTION_SILENT) {
 		silent++;
 	}
-	if (motion_flag && silent < MOTION_SILENT && !quiet && sensitivity > 0)
+	if (!motion_flag && !quiet)
+		armed = 1;
+	if (motion_flag && armed && silent < MOTION_SILENT && !quiet && sensitivity > 0)
 		hold = MOTION_HOLD;
 	else if (hold > 0)
 		hold--;

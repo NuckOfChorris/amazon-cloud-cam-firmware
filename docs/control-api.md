@@ -1,6 +1,6 @@
 # Network interfaces of the firmware
 
-This page describes what a converted camera offers on the network, as implemented in the firmware image `bench21` (control service API level 6):
+This page describes what a converted camera offers on the network, as implemented in the firmware image `bench22` (control service API level 6):
 
 - the **control service**, a small HTTP service on TCP port 8555 (`native/speakd.c`);
 - the **announcement** by multicast DNS (`native/mdnsd.c`);
@@ -229,8 +229,8 @@ Amazon's own motion detector is on the camera's system partition (the GStreamer 
 
 - The video chip has a second output, `/dev/video1`. On it the chip sends, for every frame, its encoder's analysis of the picture: 146,056 bytes in the same qbox framing as the video, stream type 2839. The detector judges by a map of one byte per macroblock (80 x 45 of them) at the start of that data. No picture is decoded, and the detector costs the camera a few per cent of its processor.
 - For every frame the detector puts out a 232-byte record (`MOTN`, 58 little-endian words). Word 9 is 1 while it says there is motion, word 49 is its running level (0 to about 250), word 13 the sensitivity, word 53 "scene unstable" (the first 60 frames), word 55 "exposure stable".
-- `gstrun` reads those records, holds motion for ten seconds after the detector's last, and writes a small state file every two seconds; the control service answers `/motion` from it. A file that has grown old means the detector is not running, and `motion` is `null`.
-- Motion is held off for five seconds after night vision changes between day and night.
+- `gstrun` reads those records, holds motion for ten seconds after the detector's last, and writes a small state file every two seconds (`/tmp/motion/state`, in a directory of root's, because `gstrun` is root); the control service answers `/motion` from it. A file that has grown old means the detector is not running, and `motion` is `null`.
+- Motion is held off for five seconds after night vision changes between day and night, and after that until the detector has said "still" once.
 
 How the fields were found is in [writeup.md](writeup.md#motion). The detector also takes activity zones (a property `zones`, rectangles); the firmware does not use that yet.
 
@@ -238,7 +238,12 @@ A client that polls every two seconds sees every movement, because of the ten-se
 
 ## Wi-Fi networks
 
-The camera keeps up to four Wi-Fi networks and joins whichever is in range; the one stored last is preferred. A network is added beside the others, never in place of them, so that a network can be changed without a cable and a typing mistake cannot cut the camera off.
+The camera keeps up to four Wi-Fi entries and joins whichever network is in range; the one stored last is preferred. The rules exist so that a camera without a cable cannot be cut off by a mistake:
+
+- Adding never removes or replaces anything. A name that is already stored, sent with another key (a changed password, or a typing mistake), becomes a second entry beside the first; `wpa_supplicant` tries both. Only the very same name and key again just moves that entry to the front.
+- Removing a name takes away one entry of it: one the camera is not connected through, if there is a choice.
+- The entry the camera is connected through, and the last entry of all, are not removed unless the camera has another way in (an address on an interface that is not Wi-Fi).
+- A fifth entry is refused.
 
 ### `GET /wifi`
 
@@ -253,9 +258,9 @@ The camera keeps up to four Wi-Fi networks and joins whichever is in range; the 
 | `state` | `off` while Wi-Fi is not running, otherwise what `wpa_supplicant` says: `scanning`, `associating`, `completed` (connected), ... |
 | `current` | Which stored network the camera is connected to (an index into `networks`), or `null` |
 | `address`, `signal` | The address on the Wi-Fi interface, and the received strength in dBm (`null` when not connected) |
-| `networks` | The stored names in hexadecimal, preferred first. Keys are never shown |
+| `networks` | The stored names in hexadecimal, preferred first. A name stored with two keys appears twice. Keys are never shown |
 | `max` | How many networks can be stored |
-| `seq`, `result` | How many requests have been handled since the start, and what became of the last: `stored`, `removed`, or the reason it was refused |
+| `seq`, `result` | How many requests have been handled since the start, and what became of the last: `stored`, `removed`, or the reason it was refused. `seq` also goes into the next request (below) |
 | `key` | The camera's public key for `POST /wifi` (X25519, made at every start) |
 
 ### `POST /wifi`
@@ -264,6 +269,7 @@ The body is three lines of hexadecimal, exactly as for a claim: the sender's pub
 
 ```
 add
+<seq, as GET /wifi just gave it>
 <network name, hexadecimal>
 <WPA2 key, 64 hexadecimal digits>
 <country code, two capital letters>        (optional)
@@ -271,17 +277,19 @@ add
 
 ```
 remove
+<seq, as GET /wifi just gave it>
 <network name, hexadecimal>
 ```
 
 - The WPA2 key is PBKDF2-HMAC-SHA1 of the password with the network name as salt, 4096 rounds, 32 bytes: what WPA2 itself derives. The sender works it out. **The password never reaches the camera.**
 - The request is sealed because HTTP Digest protects the login, not the body, and a network's key is worth protecting from anybody listening.
-- `202` means the request was handed to the Wi-Fi helper (`native/wifid.c`, root). Ask `GET /wifi` until `seq` changes and read `result`.
-- A network that is already stored moves to the front with its new key. A fifth network is refused.
-- Storing the first network starts Wi-Fi; removing the last one stops it.
+- The `seq` line ties a request to the list as the sender saw it. A request made for an earlier state, or one caught on the network and sent again, gets `409`. So does a second request while an earlier one is still waiting.
+- `202` means the request was handed to the Wi-Fi helper (`native/wifid.c`, root). Ask `GET /wifi` until `seq` changes and read `result`. The helper answers first and touches the link two seconds later, so that a client that came in over Wi-Fi can read the answer; such a client should still expect the camera to be out of reach for a moment afterwards.
+- Storing the first network starts Wi-Fi; removing the last one (possible only with a cable) stops it.
 - WPA2 with a pre-shared key only.
+- On the camera the files are in `/data/bench/wifi`, a directory of root's: `networks` (the helper's own list), `wpa.conf` (made from it, read by `wpa_supplicant` through its group), and `sockets` (the one place that belongs to the Wi-Fi user).
 
-**State of testing:** all of the above was tested with stand-ins for the radio (47 checks). The test camera's antenna is not connected, so no network has been joined. See [writeup.md](writeup.md#what-is-not-done-not-tested-or-known-to-be-weak).
+**State of testing:** all of the above was tested with stand-ins for the radio (62 checks). The test camera's antenna is not connected, so no network has been joined. See [writeup.md](writeup.md#what-is-not-done-not-tested-or-known-to-be-weak).
 
 ## Announcement by multicast DNS
 

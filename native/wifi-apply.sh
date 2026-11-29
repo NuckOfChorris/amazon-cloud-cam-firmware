@@ -11,14 +11,20 @@
 # radio switched off.
 export ANDROID_ROOT=/system
 export ANDROID_DATA=/data
-D=/data/misc/wifi/bench
+D=/data/bench/wifi
 W="/system/bin/wpa_cli -p $D/sockets -i wlan0"
 case "$1" in
 on)
 	if [ -d /sys/class/net/wlan0 ] && $W ping 2> /dev/null | grep -q PONG; then
 		log -t benchwifi "the list of networks changed: wpa_supplicant reads it again"
-		$W reconfigure > /dev/null 2>&1
-		$W reconnect > /dev/null 2>&1
+		if $W reconfigure 2> /dev/null | grep -q OK; then
+			$W reconnect > /dev/null 2>&1
+		else
+			log -t benchwifi "it did not take the new list: starting Wi-Fi again"
+			/system/bin/stop benchwifi
+			sleep 1
+			/system/bin/start benchwifi
+		fi
 	else
 		log -t benchwifi "a network was stored: starting Wi-Fi"
 		# a new network is a new reason to try (see the count in wifi-init.sh)

@@ -58,7 +58,7 @@ Related pages:
 |---|---|
 | Control of the boot chain | Done. Our RSA key replaces Amazon's in the camera's 1 MB NOR flash chip. That needed the chip off the board once |
 | Bootloader | Our build of Amazon's published U-Boot source, ninth build, in both eMMC bootloader slots. The eighth build is the recovery copy in the NOR |
-| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Image `bench21` |
+| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Image `bench22` |
 | Video | 1920x1080 H.264 at up to 30 frames/s, encoded by the camera's video chip, served as RTSP with a login |
 | Sound | Microphone as an Opus track. Speaker for announcements. Two-way talk with the video chip's echo canceller |
 | Night vision | Automatic, or forced day or night. Infrared brightness can be fixed |
@@ -85,7 +85,7 @@ The method that gave control, in one paragraph: take the NOR chip off the board,
 | Identity store | Amazon's `idme`: a small table in the eMMC with the serial number, hardware addresses, flags and calibration |
 | Fastboot | Android's bootloader protocol. Here it runs over Ethernet, on UDP |
 | Recovery | In our bootloader: the state where it starts nothing, sits in fastboot and gives a prompt on the console |
-| `bench1` ... `bench21` | Build numbers of our Linux image. Nothing more. There is no `bench8` |
+| `bench1` ... `bench22` | Build numbers of our Linux image. Nothing more. There is no `bench8` |
 | "bench U-Boot", builds 1 to 9 | Build numbers of our bootloader. The eighth shows the prompt `bench8 # `, the ninth `boot9 # ` |
 | Storage switch | A switch in our bootloader. Storage is read-only until `storagewrite on` is typed |
 
@@ -894,14 +894,25 @@ The requirement was plain: after development every wire comes off the camera for
 
 The design avoids the usual trap, where a new network replaces the old one and a typing mistake strands the device:
 
-- The camera keeps **up to four networks** and joins whichever is in range, preferring the one stored last.
-- A network is **added** beside the others. Nothing is removed unless asked.
+- The camera keeps **up to four entries** and joins whichever network is in range, preferring the one stored last.
+- A network is **added** beside the others. Nothing is removed unless asked. Even a stored name entered again with another password is kept as a second entry beside the first, so a mistyped new password for the network in use changes nothing that works.
+- A camera with no cable **refuses to forget** the network it is connected through, and its last network.
 - So a planned change goes: add the new network while the camera is still reachable over the old one, switch routers, remove the old one later if at all.
 - For the unplanned case (the old network is gone before the new one was stored), a second stored network is the way back: a phone's hotspot, stored once. With the hotspot on, the camera joins it. What is still missing there is a way to reach the camera's settings from the phone; see the list of things not done.
 
 How it travels: the integration turns the password into the WPA2 key (PBKDF2, exactly what WPA2 does) and sends name and key sealed with NaCl `crypto_box` to a key the camera makes at every start. The password itself is neither sent nor stored anywhere. The control service, which is not root, only opens the seal and hands a one-line request to a root helper (`native/wifid.c`), which checks it, rewrites the list and `wpa_supplicant`'s file, and has Wi-Fi started or told to read the list again.
 
-**What is proven and what is not.** The helper, the control service's side and the Home Assistant dialogs were tested with stand-ins for the radio (47 checks on the helper alone, one of which found a real bug: a request with a word too many was accepted). On the camera the helper runs and reports "off, no networks". **No network has ever been joined**: the test unit's antenna connector is damaged, and the radio is deliberately not started without an antenna. The first join, DHCP, the stream over Wi-Fi and a change of network all remain to be seen.
+**A second review, and what it changed.** The helper was reviewed independently the same night, like the updater before it. The first version had real holes, and they are worth listing because they are the kind that hide in "it works":
+
+- A stored name sent again with a new password **replaced the working key in place**. One typing mistake, and a camera on its only network would have been gone. That is where the "second entry" rule comes from.
+- Nothing stopped the removal of the network in use, or of the last one.
+- The start-up script changed owners and modes of files inside a directory that the Wi-Fi software's own user can write. A compromised `wpa_supplicant` could have had root hand it any file. The files moved to a directory of root's; the script no longer changes an owner or a mode.
+- The pipeline runner, which is root, wrote the motion state into a directory owned by the unprivileged services' user. A planted link there would have aimed root's write at any file, the boot slots included. The state moved to a directory of root's and is never opened through a link.
+- The list and `wpa_supplicant`'s file could drift apart after a failed save or a power cut at the wrong moment. Both are now written, then both moved, then the directory made durable, and the second is made again from the first at every start.
+- A sealed request could be sent again by somebody who had recorded it. Requests now carry the list's sequence number.
+- The helper told a client that came in over Wi-Fi "stored" only after it had taken the link down. It now answers first.
+
+**What is proven and what is not.** The helper, the control service's side and the Home Assistant dialogs were tested with stand-ins for the radio (62 checks on the helper, the first version of which found a real bug of its own: a request with a word too many was accepted). On the camera the helper runs and reports "off, no networks". **No network has ever been joined**: the test unit's antenna connector is damaged, and the radio is deliberately not started without an antenna. The first join, DHCP, the stream over Wi-Fi and a change of network all remain to be seen.
 
 ## Motion
 
@@ -927,7 +938,7 @@ The hard part was the empty room. It was night, nobody was there, and the camera
 4. **The cost table was the wrong place.** Writing "movement" into the per-macroblock cost table that the debug output names did nothing. A scan, perturbing one stretch of the frame after another, found the part the detector really judges by: a map of one byte per macroblock at the start of the frame.
 5. **With that, the detector fired**, logged "Motion state changed to true", and the probe still caught no event. The event is simply not sent in this output mode. But now there was ground truth, and the per-frame record could be decoded against it: one word follows the motion state exactly, and another, forty words further on, is the detector's level.
 
-So `gstrun` reads the records, not the event. It holds motion for ten seconds after the last "motion" frame, so that a client asking every two seconds misses nothing, and it holds motion off for five seconds after night vision switches, because the filter moving and the infrared LEDs coming on are not something moving in the room.
+So `gstrun` reads the records, not the event. It holds motion for ten seconds after the last "motion" frame, so that a client asking every two seconds misses nothing, and it holds motion off for five seconds after night vision switches (and then until the detector has said "still" once), because the filter moving and the infrared LEDs coming on are not something moving in the room.
 
 ### State
 
@@ -969,7 +980,8 @@ These are the rules the project ran on. Each one has a reason that was learned t
 | Never build a way to write the running slot, or any slot without a fallback | One bad image kills a camera that has no wire |
 | Never call `gc6500_get_ir_led_power` | It deadlocks |
 | Do not start the Wi-Fi radio without an antenna | The test unit's antenna is not connected; transmitting into nothing is not something to try on the only unit |
-| Adding a Wi-Fi network never removes one | A device with no wire must not lose the network that works because of a typing mistake in the one that is new |
+| Adding a Wi-Fi network never removes or replaces one | A device with no wire must not lose the network that works because of a typing mistake in the one that is new |
+| A program that is root never writes a file by name in a directory another user can write | A planted link turns that write into a write anywhere. Found twice by review in one night |
 | Keep dumps, keys and identity out of the repository | They hold the unit's serial number, addresses and keys, and Amazon's firmware is not ours to publish |
 | The private update key and the bootloader signing key live outside the repository | Without the update key there are no more updates over the network. The bootloader key signs what the first-stage loader of a converted camera will start |
 

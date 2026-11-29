@@ -34,7 +34,6 @@ exec > /tmp/eth.log 2>&1
 BENCH=$(getprop ro.boot.ethip)
 H=$(/bench/ident name)
 [ -n "$H" ] || H=cloudcam
-[ -s /data/misc/wifi/bench/hostname ] && H=$(cat /data/misc/wifi/bench/hostname)
 M=$(/bench/ident eth-mac)
 ID=$(/bench/ident id)
 if [ -n "$ID" ]; then

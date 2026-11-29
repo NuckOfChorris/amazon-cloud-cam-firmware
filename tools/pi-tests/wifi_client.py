@@ -6,7 +6,8 @@ PyNaCl is (inside the test container: docker exec -i ha-test python3 - <args>
     add <base url> <user> <password> <name> <wifi password> [<country>]
     remove <base url> <user> <password> <name>
     wrongkey <base url> <user> <password> <name> <wifi password>   sealed to somebody else's key
-    plain <base url> <user> <password> <text with \\n escapes>     seal this text as it is
+    stale <base url> <user> <password> <name> <wifi password>      with a number that is not the list's present one
+    plain <base url> <user> <password> <text with \\n escapes>     seal this text as it is (SEQ becomes the list's number)
     raw <base url> <user> <password> <body with \\n escapes>       POST this body as it is
 
 Prints "<status> <body>" on one line. Every login, network name and password
@@ -61,13 +62,14 @@ else:
     status, body = http(o, "GET", base + "/wifi")
     if status == 200:
         key = json.loads(body)["key"]
+        seq = json.loads(body)["seq"] + (7 if cmd == "stale" else 0)
         if cmd == "wrongkey":
             key = bytes(nacl.public.PrivateKey.generate().public_key).hex()
-        if cmd in ("add", "wrongkey"):
-            text = f"add\n{rest[0].encode().hex()}\n{psk(rest[0], rest[1])}" + (f"\n{rest[2]}" if len(rest) > 2 else "")
+        if cmd in ("add", "wrongkey", "stale"):
+            text = f"add\n{seq}\n{rest[0].encode().hex()}\n{psk(rest[0], rest[1])}" + (f"\n{rest[2]}" if len(rest) > 2 else "")
         elif cmd == "remove":
-            text = f"remove\n{rest[0].encode().hex()}"
+            text = f"remove\n{seq}\n{rest[0].encode().hex()}"
         else:
-            text = rest[0].replace("\\n", "\n")
+            text = rest[0].replace("\\n", "\n").replace("SEQ", str(seq))
         status, body = http(o, "POST", base + "/wifi", sealed(key, text))
 print(status, body.replace("\n", " "))

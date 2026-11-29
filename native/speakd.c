@@ -6,7 +6,8 @@
  *   speakd <port> <password file> <user id> [<speak program> [<settings dir>
  *          [<info file> [<stream port> [<stream state file> [<keyd's dir>
  *          [<update file> <updater's status file>
- *          [<wifi request file> <wifid's status file>]]]]]]]]
+ *          [<wifi request file> <wifid's status file>
+ *          [<motion state file>]]]]]]]]]
  *
  *   GET  /info            {"id": "<twelve digits>", "name": "cloudcam-...",
  *                          "model": "PB04JL", "firmware": "bench14",
@@ -88,13 +89,17 @@
  *                         public key for POST /wifi.
  *   POST /wifi            body, three lines of hexadecimal, as for /claim:
  *                         the sender's public key, a nonce, and one of
- *                           "add\n<name, hex>\n<WPA2 key, 64 hex>[\n<country>]"
- *                           "remove\n<name, hex>"
- *                         encrypted to our key. The WPA2 key is PBKDF2 of
- *                         the password and the name, worked out by the
- *                         sender: the password never comes here. The request
- *                         is handed to wifid (root, native/wifid.c); 202
- *                         means "received": ask GET /wifi until seq changes.
+ *                           "add\n<seq>\n<name, hex>\n<WPA2 key, 64 hex>[\n<country>]"
+ *                           "remove\n<seq>\n<name, hex>"
+ *                         encrypted to our key. <seq> is the number GET
+ *                         /wifi gave: a request made for an earlier state
+ *                         of the list (or caught on the network and sent
+ *                         again) gets 409. The WPA2 key is PBKDF2 of the
+ *                         password and the name, worked out by the sender:
+ *                         the password never comes here. The request is
+ *                         handed to wifid (root, native/wifid.c); 202 means
+ *                         "received": ask GET /wifi until seq changes. 409
+ *                         also while an earlier request is still waiting.
  *   GET  /motion          {"motion": true, "count": 7, "level": 40,
  *                          "sensitivity": 66}
  *                         A small answer for asking often. motion: whether
@@ -182,6 +187,7 @@ static const char *update_file;	/* where an update is put down for otad, or NULL
 static const char *update_status;	/* otad's status file */
 static const char *wifi_request;	/* where a request is put down for wifid, or NULL */
 static const char *wifi_status;	/* wifid's status file */
+static const char *motion_path = "/tmp/motion/state";	/* written by gstrun, in a directory of root's */
 static unsigned char box_pk[32], box_sk[32];	/* made at every start, for /claim */
 static int claim_failures;
 
@@ -191,7 +197,7 @@ static int claim_failures;
 #define CLAIM_PASS_MAX 128
 #define CLAIM_FAILURES_MAX 10
 #define WIFI_BODY_MAX 700
-#define WIFI_PLAIN_MAX 160	/* "add", a name, a key and a country, with their line ends */
+#define WIFI_PLAIN_MAX 176	/* "add", a number, a name, a key and a country, with their line ends */
 #define WIFI_NETWORKS_MAX 4
 static int rtsp_port = 8554;
 static pid_t player;		/* the process group that is playing, or 0 */
@@ -380,20 +386,17 @@ static int viewers(void)
 	return n < 0 ? 0 : n;
 }
 
-/* What gstrun's motion file says (it lies beside the stream's state file).
- * Returns 1 or 0 for motion, -1 when the detector is not running (no file,
- * or one that has grown old). */
+/* What gstrun's motion file says. Returns 1 or 0 for motion, -1 when the
+ * detector is not running (no file, or one that has grown old). */
 static int motion_now(int *count, int *level)
 {
-	char path[230], line[64], *slash;
+	const char *path = motion_path;
+	char line[64];
 	struct stat st;
 	int on = 0;
 	FILE *f;
 
 	*count = *level = 0;
-	snprintf(path, sizeof(path) - 12, "%s", state_path);
-	slash = strrchr(path, '/');
-	strcpy(slash ? slash + 1 : path, "motion");
 	if (stat(path, &st) < 0 || time(NULL) - st.st_mtime > MOTION_STALE_S)
 		return -1;
 	f = fopen(path, "r");
@@ -843,7 +846,7 @@ static void wifi_report(int fd)
 
 /* POST /wifi: opens the sealed request and hands it to wifid as one line.
  * Returns the status line; *why is the error text, or NULL. */
-static const char *take_wifi(char *body, const char **why)
+static const char *take_wifi(char *body, int seq_now, const char **why)
 {
 	unsigned char their_pk[32], nonce[24];
 	static unsigned char c[16 + 16 + WIFI_PLAIN_MAX + 16], m[sizeof(c)];
@@ -882,11 +885,36 @@ static const char *take_wifi(char *body, const char **why)
 			text[i] = ' ';
 		else if (!isalnum((unsigned char)text[i])) {
 			memset(m, 0, sizeof(m));
-			*why = "add or remove, a name in hexadecimal, a key in hexadecimal";
+			*why = "add or remove, the number from GET /wifi, a name in hexadecimal, a key in hexadecimal";
 			return "400 Bad Request";
 		}
 	}
 	text[mlen] = '\n';
+	/* the second word is the list's number as the sender saw it: it must be
+	 * the present one, and it is not handed on */
+	{
+		char *first = memchr(text, ' ', mlen), *second = first ? memchr(first + 1, ' ', mlen - (first + 1 - text)) : NULL;
+		char number[12];
+		size_t digits = second ? (size_t)(second - first - 1) : 0, k;
+
+		if (!second || digits < 1 || digits > 9) {
+			memset(m, 0, sizeof(m));
+			*why = "add or remove, the number from GET /wifi, a name in hexadecimal, a key in hexadecimal";
+			return "400 Bad Request";
+		}
+		for (k = 0; k < digits; k++)
+			if (!isdigit((unsigned char)first[1 + k]))
+				digits = 0;
+		memcpy(number, first + 1, digits);
+		number[digits] = 0;
+		if (!digits || atoi(number) != seq_now) {
+			memset(m, 0, sizeof(m));
+			*why = "the list of networks has changed since: ask GET /wifi again";
+			return "409 Conflict";
+		}
+		memmove(first, second, mlen + 1 - (second - text));
+		mlen -= second - first;
+	}
 	snprintf(tmp, sizeof(tmp), "%s.new", wifi_request);
 	unlink(tmp);
 	fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -1154,8 +1182,18 @@ static void serve(int fd)
 				respond(fd, "503 Service Unavailable", "", "{\"error\": \"Wi-Fi is not looked after in this image\"}\n");
 			} else if (!body || got > WIFI_BODY_MAX) {
 				respond(fd, "400 Bad Request", "", "{\"error\": \"three lines of hexadecimal\"}\n");
+			} else if (access(wifi_request, F_OK) == 0) {
+				respond(fd, "409 Conflict", "", "{\"error\": \"an earlier request is still waiting\"}\n");
 			} else {
-				status = take_wifi((char *)body, &why);
+				static char text[1024], v[16];
+				int file = open(wifi_status, O_RDONLY | O_NOFOLLOW);
+				ssize_t n = file >= 0 ? read(file, text, sizeof(text) - 1) : -1;
+
+				if (file >= 0)
+					close(file);
+				text[n > 0 ? n : 0] = 0;
+				text_value(text, "seq", v, sizeof(v));
+				status = take_wifi((char *)body, atoi(v), &why);
 				if (why)
 					respond(fd, status, "", "{\"error\": \"%s\"}\n", why);
 				else
@@ -1260,6 +1298,8 @@ int main(int argc, char **argv)
 		wifi_request = argv[12];
 		wifi_status = argv[13];
 	}
+	if (argc > 14 && strlen(argv[14]) < 200)
+		motion_path = argv[14];
 	crypto_box_keypair(box_pk, box_sk);
 	md5_self_test("speakd");
 	signal(SIGPIPE, SIG_IGN);

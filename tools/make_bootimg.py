@@ -28,7 +28,7 @@ Header: name "bench1"; androidboot.selinux=enforcing becomes permissive.
 Amazon's signature is not copied; 8 kB of zeros follow the image.
 
 With --wifi <dir> (the same directory, also holding dropbearmulti,
-wifi-init.sh and authorized_keys) it makes "bench21", the image for a camera
+wifi-init.sh and authorized_keys) it makes "bench22", the image for a camera
 on a network. (Each line below marked benchN came with that image; earlier
 images lack it.) Everything of "bench2", and:
 
@@ -122,6 +122,11 @@ images lack it.) Everything of "bench2", and:
                      the video chip's second output, gstrun reports it,
                      speakd has /motion and /motion-sensitivity. mdnsd
                      announces the real level of the interface (bench21)
+                     After a review: Wi-Fi's files in a directory of
+                     root's own (/data/bench/wifi), the motion state in
+                     one too (/tmp/motion); a network's key is never
+                     replaced in place, and the network in use is not
+                     taken away without a cable (bench22)
   init.mt7628.rc     services "benchssh" (SSH on port 22, IPv4, key login
                      only) and "benchwifi" (driver, wpa_supplicant, DHCP;
                      does nothing until the owner has stored a network);
@@ -173,7 +178,7 @@ if "--wifi" in argv:
     del argv[i:i + 2]
     stream_dir = wifi_dir
 src_path, out_path = argv[:2]
-NAME = (b"bench21x" if trial_fail else b"bench21") if wifi_dir else b"bench2" if stream_dir else b"bench1"
+NAME = (b"bench22x" if trial_fail else b"bench22") if wifi_dir else b"bench2" if stream_dir else b"bench1"
 
 d = open(src_path, "rb").read()
 if d[:8] != b"ANDROID!":
@@ -424,6 +429,8 @@ service wipe_userdata /system/bin/shipmode.sh --script /system/etc/wipe_userdata
 on post-fs-data
 	mkdir /data/bench 0711 root root
 	mkdir /data/bench/settings 0700 9999 9999
+	mkdir /data/bench/wifi 0750 root wifi
+	mkdir /data/bench/wifi/sockets 0770 wifi wifi
 
 service benchssh /system/bin/sh /bench/ssh.sh
 	class core
@@ -432,7 +439,7 @@ service benchssh /system/bin/sh /bench/ssh.sh
 	seclabel u:r:shell:s0
 
 # BENCH: Wi-Fi without Amazon's framework (native/wifi-init.sh). Does nothing
-# until /data/misc/wifi/bench/wpa.conf exists (tools/wifi_setup.py); with it,
+# until /data/bench/wifi/wpa.conf exists (written by wifid); with it,
 # the script stays running and keeps trying.
 service benchwifi /system/bin/sh /bench/wifi.sh
 	class main
@@ -486,10 +493,10 @@ service benchota /bench/otad /tmp/update/incoming 9999 /tmp/otad /bench/slotctl 
 # BENCH: the list of Wi-Fi networks (native/wifid.c). speakd, which is not
 # root, is sent a network's name and key sealed and puts the request into
 # /tmp/state; this program checks it, keeps up to four networks in
-# /data/misc/wifi/bench and has Wi-Fi started or told to read the list again
+# /data/bench/wifi (root's) and has Wi-Fi started or told to read the list again
 # (native/wifi-apply.sh). Root: that directory is the system's. It starts no
 # radio by itself: with no network stored, Wi-Fi stays off.
-service benchwifid /bench/wifid /tmp/state/wifi-request 9999 /data/misc/wifi/bench /tmp/wifid "/system/bin/sh /bench/wifi-apply.sh" /system/bin/wpa_cli
+service benchwifid /bench/wifid /tmp/state/wifi-request 9999 /data/bench/wifi /tmp/wifid "/system/bin/sh /bench/wifi-apply.sh" /system/bin/wpa_cli
 	class main
 	user root
 	group root

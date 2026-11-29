@@ -14,4 +14,5 @@
 # was sent is put down for the updater (native/otad.c), and the updater's
 # status file. And two for Wi-Fi: where a request to store or take away a
 # network is put down for wifid (native/wifid.c), and wifid's status file.
-exec /bench/speakd 8555 /data/bench/rtsp.conf 9999 /bench/speak /data/bench/settings /tmp/unit.info 8554 /tmp/state/stream /tmp/keyd /tmp/update/incoming /tmp/otad/status /tmp/state/wifi-request /tmp/wifid/status 2> /tmp/speakd.log
+# The last: the file in which gstrun says whether something moves.
+exec /bench/speakd 8555 /data/bench/rtsp.conf 9999 /bench/speak /data/bench/settings /tmp/unit.info 8554 /tmp/state/stream /tmp/keyd /tmp/update/incoming /tmp/otad/status /tmp/state/wifi-request /tmp/wifid/status /tmp/motion/state 2> /tmp/speakd.log

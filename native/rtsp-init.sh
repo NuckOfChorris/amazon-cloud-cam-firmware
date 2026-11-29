@@ -66,7 +66,7 @@ AUDIO="gc6500alsasrc device=hw:1,1 name=AudioSrc $AEC ! audio/x-qbox,rate=16000,
 # Motion. Amazon's own detector (the element "motiondetect") reads the video
 # chip's second output, /dev/video1: for every frame the chip's analysis of
 # the picture, not the picture. It decides by itself whether something
-# moves; gstrun reads its records and writes /tmp/state/motion, which the control
+# moves; gstrun reads its records and writes /tmp/motion/state, which the control
 # service reports (native/gstrun.c, native/speakd.c). The sensitivity (0 to
 # 100; 0 is off) is the number in /data/bench/settings/motion-sensitivity.
 # The queue in front of it holds four frames at most and drops the oldest:
@@ -97,7 +97,13 @@ rm -f /tmp/gst.log
 mkdir -p /tmp/state
 chown 9999:9999 /tmp/state
 chmod 755 /tmp/state
-/bench/gstrun 0 "$PIPE" NightVision override-state /data/bench/settings/night-vision /data/bench/settings/ir-fixed /data/bench/settings/ir-level /data/bench/settings/motion-sensitivity /tmp/state/motion 2> /tmp/gst.log | (
+# Where gstrun, which is root, says whether something moves: a directory of
+# root's own. (Not /tmp/state: a file that root writes must not lie in a
+# directory another user can put a link into.)
+mkdir -p /tmp/motion
+chown root:root /tmp/motion
+chmod 755 /tmp/motion
+/bench/gstrun 0 "$PIPE" NightVision override-state /data/bench/settings/night-vision /data/bench/settings/ir-fixed /data/bench/settings/ir-level /data/bench/settings/motion-sensitivity /tmp/motion/state 2> /tmp/gst.log | (
 	STREAM_STATE=/tmp/state/stream /bench/rtspserve 8554 /data/bench/rtsp.conf 9999 /bench/speak $HOLD 2> /tmp/rtsp.log
 	# rtspserve is no longer root and cannot end the pipeline: do it here
 	sleep 1

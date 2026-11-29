@@ -37,7 +37,7 @@ for t in $WANT; do
 	ledd)    timeout 200 python3 pi_ledd_test.py > /tmp/test-ledd.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-ledd.out; verdict ledd ;;
 	mdns)    timeout 300 python3 pi_mdns_test.py > /tmp/test-mdns.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-mdns.out; verdict mdns ;;
 	claim)   timeout 400 python3 pi_claim_test.py > /tmp/test-claim.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-claim.out; verdict claim ;;
-	wifi)    timeout 300 python3 pi_wifi_test.py > /tmp/test-wifi.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-wifi.out; verdict wifi ;;
+	wifi)    timeout 480 python3 pi_wifi_test.py > /tmp/test-wifi.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-wifi.out; verdict wifi ;;
 	speakd)  timeout 200 bash pi_speakd_test.sh > /tmp/test-speakd.out 2>&1 < /dev/null; echo "speakd: output of $(wc -l < /tmp/test-speakd.out) lines in /tmp/test-speakd.out (read it)" ;;
 	esac
 done

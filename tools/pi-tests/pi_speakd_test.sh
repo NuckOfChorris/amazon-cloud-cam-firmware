@@ -21,7 +21,7 @@ name=cloudcam-test01
 firmware=benchtest
 ' > sd/unit.info
 mkdir -p sd/state
-/tmp/speakd-host 8555 sd/test.conf 0 "$PWD/sd/fake-speak" "$PWD/sd/settings" "$PWD/sd/unit.info" 18554 "$PWD/sd/state/stream" 2> sd/serve.log &
+/tmp/speakd-host 8555 sd/test.conf 0 "$PWD/sd/fake-speak" "$PWD/sd/settings" "$PWD/sd/unit.info" 18554 "$PWD/sd/state/stream" "$PWD/sd/keyd" "$PWD/sd/update-in" "$PWD/sd/no-updater" "$PWD/sd/wifi-request" "$PWD/sd/no-wifid" "$PWD/sd/state/motion" 2> sd/serve.log &
 sleep 1
 A="python3 announce.py"
 echo "== viewers: no state file";  $A sd/cred.txt 127.0.0.1 status

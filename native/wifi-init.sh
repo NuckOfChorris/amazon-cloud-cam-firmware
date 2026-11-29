@@ -4,17 +4,22 @@
 # keeps trying; `stop benchwifi` ends it, `start benchwifi` starts it again.
 #
 # The network names and keys are not in the image. They are in
-# /data/misc/wifi/bench/wpa.conf, written by wifid (native/wifid.c) when a
-# network is stored through the control service (from Home Assistant), or by
-# tools/wifi_setup.py on the PC. Without that file the driver is not even
-# loaded and the camera stays off Wi-Fi.
+# /data/bench/wifi/wpa.conf, written by wifid (native/wifid.c) when a network
+# is stored through the control service (from Home Assistant). Without that
+# file the driver is not even loaded and the camera stays off Wi-Fi.
+#
+# /data/bench/wifi is root's (wifid makes it; init does too): the file is
+# only READ by wpa_supplicant, through the wifi user's group. The one place
+# in it that the wifi user owns is "sockets", for wpa_supplicant's control
+# socket. This script changes no owner and no mode of anything: a file in a
+# directory that another user can write is not something root should chown.
 #
 # NOT YET PROVEN ON A NETWORK (28 Nov 2026): the camera's antenna was not
 # connected. Seen so far: the driver loads, the scan finds the network, the
 # router did not accept the association.
 export ANDROID_ROOT=/system
 export ANDROID_DATA=/data
-D=/data/misc/wifi/bench
+D=/data/bench/wifi
 W="/system/bin/wpa_cli -p $D/sockets -i wlan0"
 say() { log -t benchwifi "$*"; }
 
@@ -63,11 +68,8 @@ supplicant() {
 		n=$((n + 1))
 	done
 	rm -f $D/sockets/wlan0
-	# wpa_supplicant gives up root for the wifi user and must be able to read these
-	mkdir -p $D/sockets
-	chown wifi:wifi $D $D/sockets $D/wpa.conf
-	chmod 770 $D $D/sockets
-	chmod 660 $D/wpa.conf
+	# wpa_supplicant gives up root for the wifi user: it reads wpa.conf through
+	# its group and makes its socket in the directory that is its own
 	/system/bin/wpa_supplicant -iwlan0 -Dnl80211 -c$D/wpa.conf -B
 	# Amazon's wpa_supplicant starts "disconnected" and does not even scan
 	# until it is told to connect (their Java framework did that). Seen
@@ -94,10 +96,9 @@ supplicant
 ) &
 
 # The name the router sees: this unit's own (as on the cable, see
-# native/eth-init.sh), or the one word in $D/hostname.
+# native/eth-init.sh).
 H=$(/bench/ident name)
 [ -n "$H" ] || H=cloudcam
-[ -s $D/hostname ] && H=$(cat $D/hostname)
 # Address by DHCP, never a fixed one. -A no ARP probe, -B stay in the
 # foreground, -K ignore carrier, -L no link-local fallback (Amazon's options
 # for wlan0). --timeout 0: wait for the router for ever (the default gives
