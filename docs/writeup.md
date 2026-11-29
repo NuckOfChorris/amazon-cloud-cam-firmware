@@ -983,7 +983,7 @@ These are the rules the project ran on. Each one has a reason that was learned t
 - **Sound detection.** Amazon's library for it is on the camera. Not looked at.
 - **Motion zones, and motion with a person.** The detector takes zones; the firmware does not pass any. And nothing has moved in front of the camera yet: see [Motion](#motion).
 - **The video chip's picture controls** (digital zoom, pan, tilt, flips, bitrate) are not offered through the control service.
-- **A second, small stream** for software that recognises objects. Whether the video chip can encode two is not known.
+- **A second, small stream** for software that recognises objects. The stock configuration of the video chip has one H.264 encoder and one raw output (the analysis data). A second encoder would need a configuration of our own; whether the chip's firmware and memory allow it is not known.
 - **Bluetooth.** Not driven.
 - **Reporting whether the camera is in its night state.** Only the choice is reported.
 - **The echo canceller's two switches** are files only, not in the control service.
@@ -1013,6 +1013,7 @@ These are the rules the project ran on. Each one has a reason that was learned t
 - **The kernel is Amazon's 3.10.108 binary** and cannot be replaced while the Wi-Fi driver is wanted. It takes no module of ours. Two driver faults (the codec clock, the Ethernet address) are worked around, not fixed.
 - **The codec register correction** writes a register behind the kernel driver's back. It has held in every test. It is still a workaround.
 - **Static programs are large.** Each is 650 to 800 kB. The image is about 10 MB of a 12 MiB limit.
+- **Motion costs night vision some light-sensor readings.** With the motion branch running, the night vision element fails to read the light sensor about once in ten tries (none without it): the analysis stream is 4.4 MB a second on the same USB link as the chip's control requests. The element reads again a second later and was seen switching to night correctly. Night-to-day over many mornings has not been watched.
 - **The dim green light** is unexplained.
 - **`/proc/idme` missing** is unexplained for the stock system.
 - **Converting a camera needs the NOR chip off the board.** There is no software-only route.
