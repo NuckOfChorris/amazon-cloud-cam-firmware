@@ -74,7 +74,9 @@ static long window_ms = WINDOW_MS;
 /* The settings a reset forgets. The echo canceller's two switches are not
  * the owner's settings and stay. */
 static const char *const forgotten[] = { "speaker-volume", "mic-volume", "night-vision", "status-light", "ir-fixed",
-					 "ir-level", "motion-sensitivity" };
+					 "ir-level", "motion-sensitivity", "flip", "mirror", "bitrate",
+					 "key-frame-distance", "frame-rate", "privacy", "light", "light-colour",
+					 "motion-zones", "record", "record-space" };
 
 /* Milliseconds on the clock that only runs forward. "long long": a 32-bit
  * long, which is what this camera has, overflows after 24.86 days. */

@@ -6,7 +6,9 @@ motion detector judge by?
     python motion_replay.py <camera address> <recording.qbox> scan
 
 --gstrun <path on the camera> names another gstrun than /tmp/gstrun-motion
-(/bench/gstrun from bench21 on); --state <path on the camera> another state
+(/bench/gstrun from bench21 on); --zones "<left,top,width,height;...>" gives
+that gstrun a settings directory with these motion zones (per cent of the
+picture; gstrun from bench24 on); --state <path on the camera> another state
 file than /tmp/state/motion-test (with /tmp/state/motion, and the stream
 service stopped for the moment, the control service and Home Assistant see
 the replayed motion as if it were the camera's).
@@ -45,10 +47,13 @@ if [ ! -e /tmp/m/0899.qbox ]; then
 	done
 fi
 [ -s /tmp/motion-sensitivity ] || echo 100 > /tmp/motion-sensitivity
+rm -rf /tmp/replay-settings
+mkdir /tmp/replay-settings
+ZONESFILE
 rm -f /tmp/replay.fifo
 mknod /tmp/replay.fifo p
 (cat /tmp/m/*.qbox > /tmp/replay.fifo &)
-GSTRUN 60 "filesrc location=/tmp/replay.fifo blocksize=146056 ! video/x-qbox,width=1920,height=1080,framerate=30/1 ! motiondetect name=Motion output-mode=0 CONFIG ! fakesink name=MotionSink sync=false async=false" NightVision override-state /tmp/none /tmp/none-fixed /tmp/none-level /tmp/motion-sensitivity STATE 2> /tmp/replay.log
+GSTRUN 60 "filesrc location=/tmp/replay.fifo blocksize=146056 ! video/x-qbox,width=1920,height=1080,framerate=30/1 ! motiondetect name=Motion output-mode=0 CONFIG ! fakesink name=MotionSink sync=false async=false" NightVision override-state /tmp/none /tmp/none-fixed /tmp/none-level /tmp/motion-sensitivity STATE EXTRA 2> /tmp/replay.log
 cat STATE
 """
 
@@ -73,7 +78,9 @@ def run(host, recording, first, last, label, config=""):
         subprocess.run(["ssh", "-p", "22", *SSH, f"root@{host}", "mkdir -p /tmp/mr"], capture_output=True)
         files += [f"dumps/motion-replay/s{i:02d}.qbox" for i in range(26)]
     subprocess.run(["scp", "-q", "-O", "-P", "22", *SSH, *files, f"root@{host}:/tmp/mr/"], check=True)
-    out = subprocess.run(["ssh", "-p", "22", *SSH, f"root@{host}", REMOTE.replace("CONFIG", config).replace("GSTRUN", GSTRUN).replace("STATE", STATE)], capture_output=True, text=True,
+    out = subprocess.run(["ssh", "-p", "22", *SSH, f"root@{host}", REMOTE.replace("CONFIG", config).replace("GSTRUN", GSTRUN).replace("STATE", STATE)
+                          .replace("ZONESFILE", f"echo '{ZONES}' > /tmp/replay-settings/motion-zones" if ZONES is not None else "")
+                          .replace("EXTRA", "/tmp/replay-settings /dev/null -" if ZONES is not None else "")], capture_output=True, text=True,
                          timeout=180)
     subprocess.run(["scp", "-q", "-O", "-P", "22", *SSH, f"root@{host}:/tmp/replay.log", "dumps/motion-replay.log"], check=True)
     log = open("dumps/motion-replay.log", encoding="latin-1").read().split("\n")
@@ -90,16 +97,21 @@ def run(host, recording, first, last, label, config=""):
 
 GSTRUN = "/tmp/gstrun-motion"
 STATE = "/tmp/state/motion-test"
+ZONES = None
 
 
 def main():
-    global GSTRUN, STATE
+    global GSTRUN, STATE, ZONES
     a = sys.argv[1:]
-    for flag in ("--gstrun", "--state"):
+    for flag in ("--gstrun", "--state", "--zones"):
         if flag in a:
             i = a.index(flag)
             if flag == "--gstrun":
                 GSTRUN = a[i + 1]
+            elif flag == "--zones":
+                ZONES = a[i + 1]
+                if not re.fullmatch(r"[0-9,;]*", ZONES):
+                    sys.exit("--zones: digits, commas and semicolons only")
             else:
                 STATE = a[i + 1]
             del a[i:i + 2]

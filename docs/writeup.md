@@ -58,7 +58,7 @@ Related pages:
 |---|---|
 | Control of the boot chain | Done. Our RSA key replaces Amazon's in the camera's 1 MB NOR flash chip. That needed the chip off the board once |
 | Bootloader | Our build of Amazon's published U-Boot source, ninth build, in both eMMC bootloader slots. The eighth build is the recovery copy in the NOR |
-| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Image `bench22` |
+| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Image `bench25` |
 | Video | 1920x1080 H.264 at up to 30 frames/s, encoded by the camera's video chip, served as RTSP with a login |
 | Sound | Microphone as an Opus track. Speaker for announcements. Two-way talk with the video chip's echo canceller |
 | Night vision | Automatic, or forced day or night. Infrared brightness can be fixed |
@@ -85,7 +85,7 @@ The method that gave control, in one paragraph: take the NOR chip off the board,
 | Identity store | Amazon's `idme`: a small table in the eMMC with the serial number, hardware addresses, flags and calibration |
 | Fastboot | Android's bootloader protocol. Here it runs over Ethernet, on UDP |
 | Recovery | In our bootloader: the state where it starts nothing, sits in fastboot and gives a prompt on the console |
-| `bench1` ... `bench22` | Build numbers of our Linux image. Nothing more. There is no `bench8` |
+| `bench1` ... `bench25` | Build numbers of our Linux image. Nothing more. There is no `bench8` |
 | "bench U-Boot", builds 1 to 9 | Build numbers of our bootloader. The eighth shows the prompt `bench8 # `, the ninth `boot9 # ` |
 | Storage switch | A switch in our bootloader. Storage is read-only until `storagewrite on` is typed |
 
@@ -946,6 +946,35 @@ Proven end to end with replayed data on the installed image: the control service
 
 Motion is not object recognition. It cannot tell a person from a cat or a shadow.
 
+## Later additions
+
+A morning's work on top of all the above (`bench23` to `bench25`), each piece small because the groundwork was there. The details are in [control-api.md](control-api.md).
+
+**Picture settings.** The video chip shows itself to Linux as a USB camera, and its settings are V4L2 controls on `/dev/video0`. `gstrun` sets five of them from files that the control service writes: flip, mirror, bitrate, key-frame distance, frame rate. Each was measured on the running stream. The zoom, pan, tilt and crop controls take values and do nothing.
+
+**The light sensor and the night state** are reported, the first by calling the same function of Amazon's library that their night vision uses.
+
+**A log that would have filled the RAM disk.** With the motion detector running, about one reading in ten of the light sensor fails, and Amazon's night vision element prints a line each time: 2 MB a day into a 117 MB RAM disk. One environment variable (`GST_DEBUG=gc6500nightvision:0`) ends it. It was found by looking at a log after seven hours, not by a test.
+
+**Privacy** is done by ending the pipeline, not by masking the picture: with nothing reading the sensor or the microphone there is nothing to leak.
+
+**The clock.** The camera has no clock that keeps time while it is off. The control service keeps one privilege when it gives up root, the one to set the clock, and whoever manages the camera tells it the time.
+
+**Motion zones.** The detector's `zones` property was known to exist. What it means was found the way the motion record was: by replaying recorded analysis frames with movement written into chosen places, with a zone here or there. They are rectangles to ignore, in pixels of the picture. The same replays showed that an earlier reading of the detector's block map was wrong (it is 120 x 68 blocks of 16 pixels, not 80 x 45).
+
+**A still picture** is the stream's latest key frame handed out over HTTP: the cheapest thing that works. The client decodes it.
+
+**Clips of motion** are the stream's own frames appended to a file while the motion state says so. No container, no index, nothing that a power cut can leave half-written in a way that spoils the rest; the client puts a clip into an MP4 file when somebody wants to see it.
+
+**The video chip's configuration.** Amazon's library boots the chip at every start of the pipeline and sends it a configuration file: which processing objects the chip builds. `gstrun` can answer the library's open of that file with one of ours (`GEO_CONFIG`), by the same trick as the light sensor's calibration. What was learned with it:
+
+- With a second H.264 encoder in the file (a 640 x 360 scaler off the dewarp object, an encoder on a third channel), the chip builds it: the video device then reports two multiplexed channels and has a second set of encoder controls, and the chip's own log speaks of the new stream.
+- Its frames did not come out. Amazon's source element delivers the first stream only, and how a second multiplexed channel is started was not found.
+- The chip's analysis output, which motion needs, went silent with that file, and Amazon's element then declares a hang every few seconds.
+- The chip's raw output device also offers plain pictures (NV12 and grey, from 160 x 96 up) when the configuration asks for them: another way to a small picture, not tried.
+
+So no image uses a configuration of ours. Two tools came out of it that are useful anyway: `gstrun list <element>` prints an element's properties on a camera that has no `gst-inspect`, and Amazon's source element prints the chip's own debug log when it detects a hang.
+
 ## Safety rules and the reasons behind them
 
 These are the rules the project ran on. Each one has a reason that was learned the hard way or read in the source.
@@ -992,12 +1021,12 @@ These are the rules the project ran on. Each one has a reason that was learned t
 - **Wi-Fi on the air.** Everything up to the radio exists and is tested with stand-ins: the driver start-up, `wpa_supplicant`, DHCP, the list of up to four networks, storing and removing them from Home Assistant. The test unit's antenna connector is damaged and the antenna was not connected. One early attempt found the network; the router refused the association before the key exchange. **No network has ever been joined.** Until one is, the camera needs Ethernet through its test pads.
 - **A way in over a phone's hotspot.** A hotspot can be stored as a second network, and the camera will join it when the main network is gone. But there is no page on the camera for a phone to give it a new network with; today that still needs Home Assistant to reach the camera. A small set-up page, opened for a few minutes by the button, is the planned answer. An access point of the camera's own is unlikely (the driver seems to lack it; a 15-second test exists and was not run).
 - **Rollback protection** for updates. An older signed image is accepted.
-- **Sound detection.** Amazon's library for it is on the camera. Not looked at.
-- **Motion zones, and motion with a person.** The detector takes zones; the firmware does not pass any. And nothing has moved in front of the camera yet: see [Motion](#motion).
-- **The video chip's picture controls** (digital zoom, pan, tilt, flips, bitrate) are not offered through the control service.
-- **A second, small stream** for software that recognises objects. The stock configuration of the video chip has one H.264 encoder and one raw output (the analysis data). A second encoder would need a configuration of our own; whether the chip's firmware and memory allow it is not known.
-- **Bluetooth.** Not driven.
-- **Reporting whether the camera is in its night state.** Only the choice is reported.
+- **Sound detection.** Amazon's element for it (`audiodetect`, with sensors for baby cry, dog bark, glass break and smoke alarm) is on the camera. It wants raw sound from the chip's first sound device while the stream takes Opus from the second; whether both run together is untested. Not built.
+- **Digital zoom, pan and tilt.** The video chip's controls for them exist and do nothing: the dewarp object in Amazon's configuration of the chip has its pan-tilt-zoom mode off. See [later additions](#later-additions).
+- **A second, small stream** for software that recognises objects. The chip can be given a configuration of ours, and it builds a second encoder when asked; its frames were not got out, and the analysis output that motion needs went silent. See [later additions](#later-additions).
+- **Bluetooth.** Not driven. It is a separate Cypress BLE microcontroller with Amazon's set-up program, on a serial line shared with the video chip, not a radio that Linux drives.
+- **Clips have no sound**, and a clip being written when the stream restarts is lost.
+- **Seen and heard by nobody yet:** the front light as a lamp, the red light of privacy, a clip started by real movement.
 - **The echo canceller's two switches** are files only, not in the control service.
 - Logs in RAM are not size-limited.
 

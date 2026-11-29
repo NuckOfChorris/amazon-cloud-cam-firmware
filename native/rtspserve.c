@@ -62,12 +62,30 @@
  * audio (sample type 0x18) the payload is 4 bytes packet length, 4 bytes of
  * the encoder's check value, then one Opus packet.
  *
+ * Clips. With $STREAM_CLIPS (a directory of this program's user),
+ * $STREAM_MOTION (gstrun's motion state file) and $STREAM_SETTINGS (the
+ * settings directory): while the setting "record" holds 1 and the motion
+ * file says "motion=1", the picture is also written to a file there, from
+ * the key frame before the motion began until the motion file says it has
+ * ended (gstrun holds motion for ten seconds after the last movement), two
+ * minutes a file at most. A clip is plain H.264 with start codes, exactly
+ * the stream's own data: nothing is encoded again, and a file that was cut
+ * off by a power failure is still good up to there. Its name is
+ *     <seconds since 1970 at its start>-<frames>-<milliseconds long>.h264
+ * (a file being written ends in ".part"); frames and length together give
+ * the frame rate, which the data itself does not carry. No sound. The
+ * clips may take as many megabytes as the setting "record-space" says (200
+ * without one): the oldest are deleted to make room. The control service
+ * lists them and hands them out (native/speakd.c, /clips).
+ *
  * Static, glibc; shares native/common.h with speakd. Build: native/build.sh.
  */
+#include <dirent.h>
 #include <netinet/tcp.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 
@@ -89,6 +107,8 @@ static unsigned short seq, seq_a;
 static unsigned int ssrc, ssrc_a;
 static unsigned long frames, keyframes;
 static const char *state_path;	/* $STREAM_STATE: where to say who is watching, or NULL */
+static const char *keyframe_path;	/* $STREAM_KEYFRAME: where the latest key frame is kept, or NULL */
+#define KEYFRAME_EVERY_MS 2000	/* the file is written this often at most */
 static long long last_frame_ms, last_audio_ms = -100000, last_report_ms;
 static unsigned long long video_ts, audio_ts;	/* the chip's 90 kHz clock, latest of each */
 static unsigned long long clock_base_us;	/* wall clock, in microseconds, at chip time 0 */
@@ -101,6 +121,31 @@ static long long talk_ms;			/* when the last sound from the talker came */
 static int echo_client = -1;		/* who talked last: not sent the microphone while he does */
 static int hold_back = 1;		/* 0: the video chip cancels the echo, everybody hears everything */
 static unsigned long talk_packets;
+
+/* ---- clips of motion ---- */
+static const char *clips_dir;		/* $STREAM_CLIPS, or NULL: no clips */
+static const char *motion_path;		/* $STREAM_MOTION */
+static const char *settings_dir;	/* $STREAM_SETTINGS */
+#define CLIP_GOP_MAX (3 * 1024 * 1024)	/* the frames since the last key frame, kept for a clip's start */
+#define CLIP_MS_MAX 120000		/* a clip's greatest length ($STREAM_CLIP_MS: another, for tests) */
+#define CLIP_SPACE_DEFAULT 200		/* megabytes for all clips, without a setting */
+#define CLIP_SPACE_MIN 20
+#define CLIP_SPACE_MAX 400
+#define CLIP_HEADROOM (8L * 1024 * 1024)	/* kept free below the limit before a clip is begun */
+#define CLIP_MOTION_STALE_S 8		/* a motion file older than this says nothing */
+#define CLIP_LOOK_MS 500		/* how often the setting and the motion file are read */
+#define CLIP_PAUSE_MS 60000		/* after a write that failed */
+static unsigned char gop[CLIP_GOP_MAX];
+static size_t gop_len;
+static unsigned int gop_frames;
+static int gop_good;			/* the buffer starts at a key frame and nothing was left out */
+static long long gop_start_ms;		/* when its key frame came */
+static int clip_fd = -1;
+static unsigned long clip_frames;
+static long long clip_start_ms, clip_pause_until;
+static time_t clip_start_wall;
+static unsigned long clips_made;
+static long long clip_ms_max = CLIP_MS_MAX;
 
 static struct client {
 	int fd;			/* -1: free */
@@ -595,6 +640,256 @@ static size_t put_nal(size_t o, int channel, int last, unsigned int ts, unsigned
 	return o;
 }
 
+/* For a still picture without a stream: the latest key frame as a small
+ * H.264 file (parameter sets, then the frame, each unit behind a start code)
+ * in the file named by $STREAM_KEYFRAME. Any H.264 decoder turns it into a
+ * picture; the control service hands it out (native/speakd.c, GET /snapshot).
+ * A key frame comes about once a second; the file is written every two
+ * seconds at most, beside its name first and then moved there. */
+static void keep_keyframe(const unsigned char **nal, const size_t *len, int count, long long now)
+{
+	static const unsigned char code[4] = { 0, 0, 0, 1 };
+	static long long written_ms = -100000;
+	char tmp[220];
+	int fd, i, ok;
+
+	if (!keyframe_path || !sps_len || !pps_len || now - written_ms < KEYFRAME_EVERY_MS)
+		return;
+	snprintf(tmp, sizeof(tmp), "%s.new", keyframe_path);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return;
+	ok = write(fd, code, 4) == 4 && write(fd, sps, sps_len) == sps_len && write(fd, code, 4) == 4 &&
+	     write(fd, pps, pps_len) == pps_len;
+	for (i = 0; ok && i < count; i++) {
+		int type = nal[i][0] & 0x1f;
+
+		if (type == 7 || type == 8)	/* written already */
+			continue;
+		ok = write(fd, code, 4) == 4 && write(fd, nal[i], len[i]) == (ssize_t)len[i];
+	}
+	if (close(fd) == 0 && ok && rename(tmp, keyframe_path) == 0)
+		written_ms = now;
+}
+
+/* The number in a small file, or the fallback. */
+static long file_number(const char *dir, const char *name, long fallback)
+{
+	char path[300], text[16];
+	char *end;
+	long v;
+	int fd, n;
+
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return fallback;
+	n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (n <= 0)
+		return fallback;
+	text[n] = 0;
+	v = strtol(text, &end, 10);
+	return end == text ? fallback : v;
+}
+
+/* Is a clip wanted now: recording switched on, and the motion file fresh
+ * and saying "motion=1"? Looked up twice a second at most. */
+static int clip_wanted(long long now)
+{
+	static long long looked_ms = -100000;
+	static int wanted;
+	char text[128];
+	struct stat st;
+	int fd, n;
+
+	if (now - looked_ms < CLIP_LOOK_MS)
+		return wanted;
+	looked_ms = now;
+	wanted = 0;
+	if (!settings_dir || !motion_path || file_number(settings_dir, "record", 0) != 1)
+		return 0;
+	fd = open(motion_path, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	if (fstat(fd, &st) == 0 && time(NULL) - st.st_mtime <= CLIP_MOTION_STALE_S &&
+	    (n = read(fd, text, sizeof(text) - 1)) > 0) {
+		text[n] = 0;
+		wanted = strstr(text, "motion=1") != NULL;
+	}
+	close(fd);
+	return wanted;
+}
+
+/* Is this the name of a finished clip? <digits>-<digits>-<digits>.h264 */
+static int clip_name(const char *name)
+{
+	int part, digits;
+
+	for (part = 0; part < 3; part++) {
+		for (digits = 0; *name >= '0' && *name <= '9'; name++)
+			digits++;
+		if (!digits || digits > 10 || *name != (part < 2 ? '-' : '.'))
+			return 0;
+		name++;
+	}
+	return !strcmp(name, "h264");
+}
+
+/* Delete the oldest clips until what is left is under the limit with some
+ * room to spare. With only_parts = 1 only files left over from a write that was
+ * cut off (".part") are removed. A name's first number is its start, and
+ * all have ten digits, so the smallest name is the oldest clip. */
+static void clips_make_room(int only_parts)
+{
+	long limit = file_number(settings_dir ? settings_dir : "/", "record-space", CLIP_SPACE_DEFAULT);
+	int round;
+
+	if (limit < CLIP_SPACE_MIN || limit > CLIP_SPACE_MAX)
+		limit = CLIP_SPACE_DEFAULT;
+	for (round = 0; round < 4000; round++) {
+		char oldest[64] = "", path[400];
+		long long total = 0;
+		struct dirent *e;
+		DIR *d = opendir(clips_dir);
+
+		if (!d)
+			return;
+		while ((e = readdir(d)) != NULL) {
+			size_t n = strlen(e->d_name);
+			struct stat st;
+
+			if (n > 5 && n < sizeof(oldest) && !strcmp(e->d_name + n - 5, ".part")) {
+				snprintf(path, sizeof(path), "%s/%s", clips_dir, e->d_name);
+				unlink(path);
+				continue;
+			}
+			if (only_parts || n >= sizeof(oldest) || !clip_name(e->d_name))
+				continue;
+			snprintf(path, sizeof(path), "%s/%s", clips_dir, e->d_name);
+			if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode))
+				continue;
+			total += st.st_size;
+			if (!oldest[0] || strcmp(e->d_name, oldest) < 0)
+				strcpy(oldest, e->d_name);
+		}
+		closedir(d);
+		if (only_parts || !oldest[0] || total + CLIP_HEADROOM <= limit * 1024LL * 1024)
+			return;
+		snprintf(path, sizeof(path), "%s/%s", clips_dir, oldest);
+		if (unlink(path) < 0)
+			return;
+	}
+}
+
+/* End the clip that is being written: give it its name, or throw it away. */
+static void clip_close(long long now, int keep)
+{
+	char part[300], name[300];
+
+	if (clip_fd < 0)
+		return;
+	snprintf(part, sizeof(part), "%s/%010ld.part", clips_dir, (long)clip_start_wall);
+	if (close(clip_fd) < 0)
+		keep = 0;
+	clip_fd = -1;
+	if (keep && clip_frames) {
+		snprintf(name, sizeof(name), "%s/%010ld-%lu-%lld.h264", clips_dir, (long)clip_start_wall, clip_frames,
+			 now - clip_start_ms);
+		if (rename(part, name) == 0) {
+			clips_made++;
+			return;
+		}
+	}
+	unlink(part);
+}
+
+/* One frame for the clips: kept as the start of a possible clip, and
+ * written to the clip that is running. unit is the frame with start codes,
+ * a key frame with its parameter sets in front. */
+static void clip_frame(const unsigned char *unit, size_t n, int key, long long now)
+{
+	int wanted;
+
+	if (key) {
+		gop_len = 0;
+		gop_frames = 0;
+		gop_good = 1;
+		gop_start_ms = now;
+	}
+	if (gop_good && gop_len + n <= sizeof(gop)) {
+		memcpy(gop + gop_len, unit, n);
+		gop_len += n;
+		gop_frames++;
+	} else {
+		gop_good = 0;
+	}
+	wanted = now >= clip_pause_until && clip_wanted(now);
+	if (clip_fd >= 0 && (!wanted || (key && now - clip_start_ms >= clip_ms_max)))
+		clip_close(now, 1);
+	if (clip_fd >= 0) {
+		if (write(clip_fd, unit, n) != (ssize_t)n) {
+			fprintf(stderr, "rtspserve: a clip could not be written; no clips for a minute\n");
+			clip_close(now, 0);
+			clip_pause_until = now + CLIP_PAUSE_MS;
+		} else {
+			clip_frames++;
+		}
+		return;
+	}
+	if (wanted && gop_good) {
+		char part[300];
+
+		clips_make_room(0);
+		clip_start_wall = time(NULL);
+		clip_start_ms = now;
+		snprintf(part, sizeof(part), "%s/%010ld.part", clips_dir, (long)clip_start_wall);
+		clip_fd = open(part, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0640);
+		if (clip_fd < 0 || write(clip_fd, gop, gop_len) != (ssize_t)gop_len) {
+			fprintf(stderr, "rtspserve: a clip could not be begun; no clips for a minute\n");
+			clip_close(now, 0);
+			clip_pause_until = now + CLIP_PAUSE_MS;
+			return;
+		}
+		clip_frames = gop_frames;
+		/* the frames since the key frame are part of the clip: its length counts from there */
+		clip_start_ms = gop_start_ms;
+	}
+}
+
+/* The frame's units behind start codes, in out[] behind what is there
+ * already (at o); a key frame gets its parameter sets first. Returns the
+ * length, 0 when it does not fit. */
+static size_t annexb(size_t o, const unsigned char **nal, const size_t *len, int count, int key)
+{
+	static const unsigned char code[4] = { 0, 0, 0, 1 };
+	size_t at = o;
+	int i;
+
+	if (key) {
+		if (at + 8 + sps_len + pps_len > sizeof(out))
+			return 0;
+		memcpy(out + at, code, 4);
+		memcpy(out + at + 4, sps, sps_len);
+		at += 4 + sps_len;
+		memcpy(out + at, code, 4);
+		memcpy(out + at + 4, pps, pps_len);
+		at += 4 + pps_len;
+	}
+	for (i = 0; i < count; i++) {
+		int type = nal[i][0] & 0x1f;
+
+		if (key && (type == 7 || type == 8))
+			continue;
+		if (at + 4 + len[i] > sizeof(out))
+			return 0;
+		memcpy(out + at, code, 4);
+		memcpy(out + at + 4, nal[i], len[i]);
+		at += 4 + len[i];
+	}
+	return at - o;
+}
+
 /* Split the access unit at its start codes; note SPS and PPS; leave out type 14. */
 static int split(const unsigned char *p, size_t n, const unsigned char **nal, size_t *len, int *is_key)
 {
@@ -792,6 +1087,19 @@ int main(int argc, char **argv)
 	state_path = getenv("STREAM_STATE");
 	if (state_path && (!*state_path || strlen(state_path) > 200))
 		state_path = NULL;
+	keyframe_path = getenv("STREAM_KEYFRAME");
+	if (keyframe_path && (!*keyframe_path || strlen(keyframe_path) > 200))
+		keyframe_path = NULL;
+	clips_dir = getenv("STREAM_CLIPS");
+	motion_path = getenv("STREAM_MOTION");
+	settings_dir = getenv("STREAM_SETTINGS");
+	if (clips_dir && (!*clips_dir || strlen(clips_dir) > 200 || !motion_path || strlen(motion_path) > 200 ||
+			  !settings_dir || strlen(settings_dir) > 200))
+		clips_dir = NULL;
+	if (clips_dir)
+		clips_make_room(1);	/* what a clip cut off by a restart left behind */
+	if (getenv("STREAM_CLIP_MS") && atoi(getenv("STREAM_CLIP_MS")) >= 1000)
+		clip_ms_max = atoi(getenv("STREAM_CLIP_MS"));
 
 	for (;;) {
 		const unsigned char *nal[MAXNALS];
@@ -883,6 +1191,8 @@ int main(int argc, char **argv)
 		last_frame_ms = now_ms();
 		if (!count)
 			continue;
+		if (key)
+			keep_keyframe(nal, len, count, last_frame_ms);
 
 		/* The frame once, as interleaved RTP packets on channel 0; the
 		 * channel byte is set per client when sending. */
@@ -921,6 +1231,14 @@ int main(int argc, char **argv)
 			else
 				c->sent += o;
 		}
+		if (clips_dir && sps_len && pps_len) {
+			size_t n = annexb(o, nal, len, count, key);
+
+			if (n)
+				clip_frame(out + o, n, key, last_frame_ms);
+			else
+				gop_good = 0;
+		}
 		v_packets += (unsigned short)(s - seq);
 		v_bytes += o;
 		seq = s;
@@ -929,6 +1247,8 @@ int main(int argc, char **argv)
 			send_reports();
 		}
 	}
-	fprintf(stderr, "rtspserve: input ended after %lu frames (%lu key frames)\n", frames, keyframes);
+	clip_close(now_ms(), 1);
+	fprintf(stderr, "rtspserve: input ended after %lu frames (%lu key frames), %lu clips\n", frames, keyframes,
+		clips_made);
 	return 0;
 }

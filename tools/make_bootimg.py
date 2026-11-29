@@ -127,6 +127,24 @@ images lack it.) Everything of "bench2", and:
                      one too (/tmp/motion); a network's key is never
                      replaced in place, and the network in use is not
                      taken away without a cable (bench22)
+                     Picture settings (flip, mirror, bitrate, key-frame
+                     distance, frame rate), privacy, the light sensor's
+                     reading and the night state (gstrun), the front
+                     light as a lamp and a privacy colour (ledd), health
+                     figures and the clock set by whoever manages the
+                     camera (speakd, api 7); the night vision element's
+                     own messages no longer fill the log (bench23)
+                     Motion zones (areas the detector ignores; gstrun,
+                     speakd /motion-zones); the stream's latest key frame
+                     kept by rtspserve and handed out as a still picture
+                     (speakd /snapshot); gstrun can list an element's
+                     properties and hand the video chip a configuration
+                     of ours (GEO_CONFIG; not used by this image); api 8
+                     (bench24)
+                     Clips of motion kept on the camera (rtspserve; the
+                     settings record and record-space; speakd /clips);
+                     "on post-fs-data: mkdir /data/bench/clips"; api 9
+                     (bench25)
   init.mt7628.rc     services "benchssh" (SSH on port 22, IPv4, key login
                      only) and "benchwifi" (driver, wpa_supplicant, DHCP;
                      does nothing until the owner has stored a network);
@@ -178,7 +196,7 @@ if "--wifi" in argv:
     del argv[i:i + 2]
     stream_dir = wifi_dir
 src_path, out_path = argv[:2]
-NAME = (b"bench22x" if trial_fail else b"bench22") if wifi_dir else b"bench2" if stream_dir else b"bench1"
+NAME = (b"bench25x" if trial_fail else b"bench25") if wifi_dir else b"bench2" if stream_dir else b"bench1"
 
 d = open(src_path, "rb").read()
 if d[:8] != b"ANDROID!":
@@ -429,6 +447,7 @@ service wipe_userdata /system/bin/shipmode.sh --script /system/etc/wipe_userdata
 on post-fs-data
 	mkdir /data/bench 0711 root root
 	mkdir /data/bench/settings 0700 9999 9999
+	mkdir /data/bench/clips 0700 9999 9999
 	mkdir /data/bench/wifi 0750 root wifi
 	mkdir /data/bench/wifi/sockets 0770 wifi wifi
 

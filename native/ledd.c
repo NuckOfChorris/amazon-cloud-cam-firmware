@@ -9,6 +9,12 @@
  *   steady blue, dim    somebody is taking the stream (a viewer is connected
  *                       and playing; through Home Assistant that is: the
  *                       picture is open somewhere, or was a moment ago)
+ *   steady red, dim     privacy: the picture and the microphone are switched
+ *                       off (the setting "privacy")
+ *   a colour, steady    the light is used as a lamp (the settings "light" and
+ *                       "light-colour", from the control service). A fault,
+ *                       privacy and "identify" come before it; "stream in
+ *                       use" does not
  *   red and green,      something is wrong: no picture is coming from the
  *   flashing            video chip, the stream program is not running, or the
  *                       camera has no address on any network
@@ -63,12 +69,15 @@
 #define IDENTIFY_S 10
 #define IN_USE_LEVEL 40		/* of 255, blue */
 #define IDENTIFY_LEVEL 90	/* of 255, all three */
+#define PRIVACY_LEVEL 40	/* of 255, red */
+#define LAMP_COLOUR_MAX 0xffffff
 #define PATTERN_STOP 0
 #define PATTERN_SETUP 2
 #define PATTERN_FAULT 3
 
-enum mode { STARTING, OFF, IN_USE, FAULT, IDENTIFY, UNCLAIMED };
-static const char *const mode_names[] = { "starting", "off", "stream in use", "fault", "identify", "unclaimed" };
+enum mode { STARTING, OFF, IN_USE, FAULT, IDENTIFY, UNCLAIMED, PRIVACY, LAMP };
+static const char *const mode_names[] = { "starting", "off", "stream in use", "fault", "identify", "unclaimed",
+					  "privacy", "lamp" };
 static const char *keyd_dir = "/tmp/keyd";
 
 static int keyd_flag(const char *name)
@@ -163,6 +172,28 @@ static int light_wanted(const char *settings_dir)
 	return c != '0';
 }
 
+/* The number in a setting's file, 0 to max; anything else, or no file: the
+ * fallback. */
+static long setting(const char *settings_dir, const char *name, long fallback, long max)
+{
+	char path[200], text[16];
+	char *end;
+	long v;
+	int fd, n;
+
+	snprintf(path, sizeof(path), "%s/%s", settings_dir, name);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return fallback;
+	n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	if (n <= 0)
+		return fallback;
+	text[n] = 0;
+	v = strtol(text, &end, 10);
+	return end == text || v < 0 || v > max ? fallback : v;
+}
+
 /* Has any interface an IPv4 address that is not loopback or link-local? */
 static int on_a_network(void)
 {
@@ -190,7 +221,8 @@ int main(int argc, char **argv)
 	enum mode shown = STARTING;
 	long long started = now_ms(), bad_since = -1;
 	long tick = 0;
-	int ever_well = 0, net = 0, wanted = 1;
+	int ever_well = 0, net = 0, wanted = 1, private = 0, lamp = 0;
+	long lamp_colour = 0, lamp_shown = -1;
 
 	if (argc < 3 || argc > 6) {
 		fprintf(stderr, "usage: ledd <state file> <settings dir> [<leds dir> [<pattern file> [<keyd's dir>]]]\n");
@@ -224,9 +256,16 @@ int main(int argc, char **argv)
 		if (tick % (1000 / TICK_MS) == 0) {
 			net = on_a_network();
 			wanted = light_wanted(settings_dir);
+			private = setting(settings_dir, "privacy", 0, 1) == 1;
+			lamp = setting(settings_dir, "light", 0, 1) == 1;
+			lamp_colour = setting(settings_dir, "light-colour", LAMP_COLOUR_MAX, LAMP_COLOUR_MAX);
 		}
 		age = age_of(state_file);
 		well = age >= 0 && age <= STALE_S && read_state(state_file, &clients, &video) == 0 && video && net;
+		/* with privacy on there is no stream program and no picture, and
+		 * that is as it should be: only the network can be wrong then */
+		if (private)
+			well = net;
 		if (well) {
 			ever_well = 1;
 			bad_since = -1;
@@ -239,7 +278,8 @@ int main(int argc, char **argv)
 		if ((id_age >= 0 && id_age < IDENTIFY_S) || keyd_flag("holding"))
 			want = IDENTIFY;
 		else if (well)
-			want = keyd_flag("unclaimed") ? UNCLAIMED : clients > 0 && wanted ? IN_USE : OFF;
+			want = keyd_flag("unclaimed") ? UNCLAIMED : private ? PRIVACY : lamp ? LAMP :
+			       clients > 0 && wanted ? IN_USE : OFF;
 		else if (!ever_well && now - started < STARTING_MS)
 			want = STARTING;
 		else if (now - bad_since >= FAULT_AFTER_MS)
@@ -253,6 +293,12 @@ int main(int argc, char **argv)
 			if (shown != IDENTIFY)
 				put(pattern_file, PATTERN_STOP);
 			colour(on ? IDENTIFY_LEVEL : 0, on ? IDENTIFY_LEVEL : 0, on ? IDENTIFY_LEVEL : 0);
+		} else if (want == LAMP) {
+			if (shown != LAMP || lamp_colour != lamp_shown) {
+				put(pattern_file, PATTERN_STOP);
+				colour(lamp_colour >> 16 & 255, lamp_colour >> 8 & 255, lamp_colour & 255);
+				lamp_shown = lamp_colour;
+			}
 		} else if (want != shown) {
 			switch (want) {
 			case OFF:
@@ -262,6 +308,10 @@ int main(int argc, char **argv)
 			case IN_USE:
 				put(pattern_file, PATTERN_STOP);
 				colour(0, 0, IN_USE_LEVEL);
+				break;
+			case PRIVACY:
+				put(pattern_file, PATTERN_STOP);
+				colour(PRIVACY_LEVEL, 0, 0);
 				break;
 			case FAULT:
 				put(pattern_file, PATTERN_STOP);
@@ -279,7 +329,8 @@ int main(int argc, char **argv)
 		}
 		if (want != shown) {
 			/* viewers come and go all day: only the rarer changes are written down */
-			if (want == FAULT || shown == FAULT || shown == STARTING || want == UNCLAIMED || shown == UNCLAIMED)
+			if (want == FAULT || shown == FAULT || shown == STARTING || want == UNCLAIMED || shown == UNCLAIMED ||
+			    want == PRIVACY || shown == PRIVACY || want == LAMP || shown == LAMP)
 				fprintf(stderr, "ledd: %s -> %s%s\n", mode_names[shown], mode_names[want],
 					want != FAULT ? "" : age < 0 || age > STALE_S ? " (the stream program is not reporting)" :
 					!net ? " (no network address)" : " (no picture from the video chip)");

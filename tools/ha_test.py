@@ -17,6 +17,7 @@ Assistant: it creates users and config entries.
     python ha_test.py call <domain>.<action> '<json>' call an action (service)
     python ha_test.py get <path>                      GET /api/<path>, printed as JSON
     python ha_test.py image <camera entity id> <file> save a still picture; prints its size and kind
+    python ha_test.py fetch <path> <file>             GET any path of the instance (with its login) and save the bytes
     python ha_test.py hls <camera entity id>          ask for the live stream the way the dashboard does and
                                                       fetch its playlists and first pieces
     python ha_test.py flows --all                     also other integrations' dialogs (addresses blanked)
@@ -365,6 +366,11 @@ elif cmd == "image":
     if status == 200 and kind != "not a picture":
         open(argv[2], "wb").write(data)
     print(status, f"{len(data)} bytes, {kind}" + (f": {data[:200]!r}" if kind == "not a picture" else f", saved to {argv[2]}"))
+elif cmd == "fetch":
+    status, data = http("GET", argv[1], token=token(), raw=True)
+    if status == 200:
+        open(argv[2], "wb").write(data)
+    print(status, f"{len(data)} bytes" + (f", saved to {argv[2]}" if status == 200 else f": {data[:200]!r}"))
 elif cmd == "hls":
     import time
     out = ws({"type": "camera/stream", "entity_id": argv[1]})[0]

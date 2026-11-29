@@ -13,7 +13,11 @@ This repository is everything that was written to bring one back as a **local-on
 | Video | 1920x1080 H.264 at up to 30 frames a second from the camera's own video chip, as RTSP with a login |
 | Sound | Microphone as an Opus track in the stream; speaker for sound files and text-to-speech; two-way talk with echo cancelling |
 | Night vision | Automatic, or forced day or night; infrared brightness can be held at a level (0 keeps the LEDs off, for use behind glass) |
-| Motion | Amazon's own detector, already on the camera, fed by the video chip's per-frame analysis: no video is decoded |
+| Motion | Amazon's own detector, already on the camera, fed by the video chip's per-frame analysis: no video is decoded. Zones to ignore, a sensitivity setting |
+| Recording | Clips of motion kept on the camera's own storage, oldest deleted to make room |
+| Still picture | The stream's latest key frame over HTTP, without opening the stream |
+| Privacy | A setting that ends the stream's pipeline: nothing reads the picture or the microphone |
+| Picture | Flip, mirror, bitrate, frame rate, key-frame distance; light level and night state reported |
 | Management | A small HTTP control service; found on the network by name (multicast DNS); a status light; reset by the camera's button |
 | Home Assistant | A separate integration, [ha-cloud-cam-integration](https://github.com/NuckOfChorris/ha-cloud-cam-integration): discovery, one device with camera, speaker, motion, settings, firmware update |
 | Firmware updates | Signed images over the network into a spare slot, started on trial, confirmed when the camera works, and undone by the camera itself when it does not |

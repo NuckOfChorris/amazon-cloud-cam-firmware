@@ -1,6 +1,6 @@
 # Network interfaces of the firmware
 
-This page describes what a converted camera offers on the network, as implemented in the firmware image `bench22` (control service API level 6):
+This page describes what a converted camera offers on the network, as implemented in the firmware image `bench25` (control service API level 9):
 
 - the **control service**, a small HTTP service on TCP port 8555 (`native/speakd.c`);
 - the **announcement** by multicast DNS (`native/mdnsd.c`);
@@ -71,6 +71,9 @@ A request without a good login gets `401 Unauthorized` with a `WWW-Authenticate:
 | 4 | `bench20` | `ir_fixed` and `ir_level` in `/status`; `/ir-fixed`; `/ir-level` |
 | 5 | `bench21` | `/wifi` |
 | 6 | `bench21` | `/motion`; `/motion-sensitivity`; `motion` and `motion_sensitivity` in `/status` |
+| 7 | `bench23` | `/flip`, `/mirror`, `/bitrate`, `/key-frame-distance`, `/frame-rate`; `/privacy`; `/light`, `/light-colour`; `/health`; `/time`; `night`, `light_level` and `motion_level` in `/status` |
+| 8 | `bench24` | `/motion-zones`; `/snapshot` |
+| 9 | `bench25` | `/record`, `/record-space`, `/clips` |
 
 The level is defined in one place, `native/api-level.h`, which the control service and the announcement both use.
 
@@ -82,8 +85,8 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 
 | Request | Body | Answer (status 200 unless noted) | Effect |
 |---|---|---|---|
-| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench21", "rtsp_port": 8554, "api": 6}` | Which unit this is. `id` is the unit's hardware address as twelve hexadecimal digits |
-| `GET /status` | | `{"playing": false, "speaker_volume": 60, "mic_volume": 10, "night_vision": "auto", "viewers": 0, "status_light": true, "ir_fixed": false, "ir_level": 50, "motion": false, "motion_sensitivity": 66}` | `viewers`: how many clients are playing the stream. `motion`: see `/motion`; `null` while the detector is not running |
+| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench25", "rtsp_port": 8554, "api": 9}` | Which unit this is. `id` is the unit's hardware address as twelve hexadecimal digits |
+| `GET /status` | | `{"playing": false, "speaker_volume": 60, "mic_volume": 10, "night_vision": "auto", "viewers": 0, "status_light": true, "ir_fixed": false, "ir_level": 50, "motion": false, "motion_sensitivity": 66, "motion_level": 0, "motion_zones": "", "motion_zones_max": 4, "night": false, "light_level": 57, "flip": false, "mirror": false, "bitrate": 3146, "key_frame_distance": 30, "frame_rate": 30, "privacy": false, "light": false, "light_colour": "ffffff", "record": false, "record_space": 200}` | `viewers`: how many clients are playing the stream. `motion`: see `/motion`; `null` while the detector is not running. `night`: whether the picture is in night vision now (`null` without a pipeline). `light_level`: the light sensor in lux (`null` without a reading). With privacy on, `motion`, `night` and `light_level` are `null` |
 | `POST /play` | A WAV file: 16-bit samples, one or two channels, any rate | `{"playing": true, "bytes": <n>}` | Plays it through the speaker. `409` while a sound is playing. `415` if the body is not a WAV file |
 | `POST /play?volume=40` | The same | The same | Plays at this volume (0 to 100) for this one sound |
 | `POST /stop` | | `{"playing": false}` | Stops what is playing |
@@ -100,6 +103,32 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 | `GET /motion` | | `{"motion": true, "count": 7, "level": 40, "sensitivity": 66}` | A small answer meant for asking every second or two. `motion`: something moves in the picture; held for ten seconds after the last movement; `null` while the detector is not running. `count`: how often motion has started since the stream did. `level`: 0 to about 250, the highest of the last two seconds. See [motion](#motion) |
 | `GET /motion-sensitivity` | | `66` | |
 | `PUT /motion-sensitivity` | `0` to `100` | The number | 0 switches detection off, 33 is low, 66 medium, 100 high. Default 66. Followed within a second |
+| `GET /motion-zones` | | `0,0,100,20;60,50,40,50` | Areas of the picture in which motion is ignored: up to four rectangles, each `left,top,width,height` in per cent of the picture, separated by `;`. Empty: none |
+| `PUT /motion-zones` | The same; an empty body takes them all away | The zones in the one agreed form | Followed within a second |
+| `GET /flip`, `GET /mirror` | | `on` or `off` | |
+| `PUT /flip`, `PUT /mirror` | `on` or `off` | The word | The picture upside down, left to right. Both together turn it half round |
+| `GET /bitrate` | | `3146` | |
+| `PUT /bitrate` | `200` to `8000` | The number | The encoder's target in kbit/s |
+| `GET /key-frame-distance` | | `30` | |
+| `PUT /key-frame-distance` | `5` to `300` | The number | Frames between two key frames |
+| `GET /frame-rate` | | `30` | |
+| `PUT /frame-rate` | `1` to `30` | The number | The encoder's frames a second. Night vision lowers the sensor's rate in the dark by itself, whatever this says |
+| `GET /privacy` | | `on` or `off` | |
+| `PUT /privacy` | `on` or `off` | The word | On: the stream's pipeline is ended and not started again, so nothing reads the picture or the microphone; the stream's port is closed; the light is steady red. The speaker and this service go on working. See [privacy](#privacy) |
+| `GET /light` | | `on` or `off` | |
+| `PUT /light` | `on` or `off` | The word | The front light as a lamp, in the colour below |
+| `GET /light-colour` | | `ffffff` | |
+| `PUT /light-colour` | Six hexadecimal digits: red, green, blue | The digits | The brightness is in them: `400000` is a dim red |
+| `GET /snapshot` | | The stream's latest key frame: a small H.264 file, `video/h264` | A still picture without opening the stream. See [still picture](#still-picture). `503` while there is no picture, `409` with privacy on |
+| `GET /health` | | `{"uptime": 86400, "time": 1796000000, "temperature": 57.0, "memory_free": 41000, "tmp_used": 3, "clock_settable": true}` | Seconds running; the camera's clock in seconds since 1970; degrees Celsius on the board; kB of memory free or only cache; per cent of the RAM disk in use |
+| `PUT /time` | Seconds since 1970 | `{"time": <n>}` | Sets the camera's clock, which starts in the past after every restart. `503` if the service may not set it |
+| `GET /record` | | `on` or `off` | |
+| `PUT /record` | `on` or `off` | The word | On: movement is also written to clips on the camera. See [clips](#clips-of-motion) |
+| `GET /record-space` | | `200` | |
+| `PUT /record-space` | `20` to `400` | The number | Megabytes the clips may take; the oldest are deleted to make room |
+| `GET /clips` | | `{"clips": [{"name": "1796000000-360-12000", "bytes": 1500000}], "used": 1500000, "space": 200, "record": true}` | The clips on the camera |
+| `GET /clips/<name>` | | The clip, `video/h264` | `404` for a name that is not a clip's |
+| `DELETE /clips/<name>` | | `{"deleted": true}` | |
 | `GET /wifi` | | See [Wi-Fi networks](#wi-fi-networks) | The stored networks' names and how Wi-Fi is |
 | `POST /wifi` | A sealed request | `202` and `{"wifi": "received"}` | Stores or removes a network. See [Wi-Fi networks](#wi-fi-networks) |
 | `GET /status-light` | | `on` or `off` | |
@@ -117,7 +146,7 @@ Error answers are JSON of the form `{"error": "<text>"}`.
 | `400` | Malformed request, a body that stopped short, or a value out of range |
 | `401` | No login, a wrong login, a stale nonce, or a login made for another path |
 | `404` | Unknown path |
-| `409` | `/play` while a sound is playing; `/update` while an update is being installed; `/claim` on a camera that has a login |
+| `409` | `/play` while a sound is playing; `/update` while an update is being installed, or with privacy on; `/snapshot` with privacy on; `/claim` on a camera that has a login |
 | `413` | Body larger than the limit |
 | `415` | `/play` with something that is not a WAV file |
 | `500` | The camera could not store or start something |
@@ -220,6 +249,15 @@ Files in `/data/bench/settings`, owned by the control service's account. They ou
 | `ir-fixed` | 1 or 0 | 0 | `/ir-fixed` |
 | `ir-level` | 0 to 100 | 50 | `/ir-level` |
 | `motion-sensitivity` | 0 to 100 | 66 | `/motion-sensitivity` |
+| `motion-zones` | Up to four of `left,top,width,height` in per cent, separated by `;` | None | `/motion-zones` |
+| `flip`, `mirror` | 1 or 0 | 0 | `/flip`, `/mirror` |
+| `bitrate` | 200 to 8000 (kbit/s) | 3146 | `/bitrate` |
+| `key-frame-distance` | 5 to 300 (frames) | 30 | `/key-frame-distance` |
+| `frame-rate` | 1 to 30 | 30 | `/frame-rate` |
+| `privacy` | 1 or 0 | 0 | `/privacy` |
+| `light`, `light-colour` | 1 or 0; a colour as one number (red x 65536 + green x 256 + blue) | 0; white | `/light`, `/light-colour` |
+| `record` | 1 or 0 | 0 | `/record` |
+| `record-space` | 20 to 400 (MB) | 200 | `/record-space` |
 | `echo-cancel` | 0 switches echo cancelling off at the next restart | On | The file only |
 | `hold-back` | 1 keeps the talker's hold-back on even with echo cancelling | Off | The file only |
 
@@ -227,12 +265,40 @@ Files in `/data/bench/settings`, owned by the control service's account. They ou
 
 Amazon's own motion detector is on the camera's system partition (the GStreamer element `motiondetect` with `libmotiondetect.so` and `/system/etc/motiondetect_config.json`). The firmware runs it; it did not have to be written.
 
-- The video chip has a second output, `/dev/video1`. On it the chip sends, for every frame, its encoder's analysis of the picture: 146,056 bytes in the same qbox framing as the video, stream type 2839. The detector judges by a map of one byte per macroblock (80 x 45 of them) at the start of that data. No picture is decoded, and the detector costs the camera a few per cent of its processor.
+- The video chip has a second output, `/dev/video1`. On it the chip sends, for every frame, its encoder's analysis of the picture: 146,056 bytes in the same qbox framing as the video, stream type 2839. The detector judges by a map of one byte per macroblock (120 x 68 of them, 16 pixels each) at the start of that data. No picture is decoded, and the detector costs the camera a few per cent of its processor.
 - For every frame the detector puts out a 232-byte record (`MOTN`, 58 little-endian words). Word 9 is 1 while it says there is motion, word 49 is its running level (0 to about 250), word 13 the sensitivity, word 53 "scene unstable" (the first 60 frames), word 55 "exposure stable".
 - `gstrun` reads those records, holds motion for ten seconds after the detector's last, and writes a small state file every two seconds (`/tmp/motion/state`, in a directory of root's, because `gstrun` is root); the control service answers `/motion` from it. A file that has grown old means the detector is not running, and `motion` is `null`.
 - Motion is held off for five seconds after night vision changes between day and night, and after that until the detector has said "still" once.
 
-How the fields were found is in [writeup.md](writeup.md#motion). The detector also takes activity zones (a property `zones`, rectangles); the firmware does not use that yet.
+How the fields were found is in [writeup.md](writeup.md#motion).
+
+**Zones.** The detector's property `zones` takes rectangles in which it is to see nothing: `[x, y, width, height]` in pixels of the 1920 x 1080 picture, fifteen at most. (Found by replaying recorded frames with movement written into them, `tools/motion_replay.py --zones`: a zone over the movement takes the count to nothing, a zone elsewhere changes nothing.) The control service keeps up to four as per cent of the picture (`/motion-zones`), and `gstrun` hands them to the detector at the start and whenever they change. Movement over about a fifth of the picture or more is not counted as motion at all: the detector takes it for a change of light.
+
+## Still picture
+
+`rtspserve` keeps the stream's latest key frame, with its parameter sets in front, in `/tmp/state/keyframe` (written every two seconds at most). `GET /snapshot` hands that file out: 50 to 150 kB of H.264 that any decoder turns into one picture.
+
+```
+ffmpeg -f h264 -i snapshot.h264 -frames:v 1 still.jpg
+```
+
+The camera does not make the JPEG itself: its processor has no time for that, and the video chip's JPEG encoder is not in Amazon's configuration of the chip. The picture is at most a few seconds old. A client that only wants stills need not hold the stream open.
+
+## Privacy
+
+With `privacy` on, `gstrun` switches the infrared LEDs off and ends the pipeline, and the stream script starts no other while the setting holds. Nothing on the camera reads the picture or the microphone then, and port 8554 is closed. The front light is steady red. `/status` reports `null` for motion, night and the light level; `/snapshot` answers `409`; an update is refused with `409`, because a new image is only kept once the camera has been seen to work with it, picture included. Switching it off brings the picture back in about eight seconds. The setting outlasts a restart.
+
+## Clips of motion
+
+With `record` on, `rtspserve` writes the stream's frames to a file in `/data/bench/clips` while the motion state says "motion": from the key frame before the movement (the frames since the last key frame are kept in memory for that) until the motion state ends, which is ten seconds after the last movement. A clip is two minutes long at most; longer movement goes on in the next file, from a key frame.
+
+- A clip is plain H.264 with start codes: the stream's own data, nothing encoded again, no sound. A file cut off by a power failure is good up to there.
+- Its name is `<seconds since 1970 at its start>-<frames>-<milliseconds long>`. Frames and length together give the frame rate, which the data does not carry.
+- `ffmpeg -r <frames a second> -f h264 -i clip.h264 -c copy clip.mp4` makes a file every player takes.
+- The clips take `record-space` megabytes at most; the oldest are deleted before a new one is begun.
+- `GET /clips/<name>` is sent by a child process, so the control service stays free for other requests during a download.
+
+A clip that is being written when the stream restarts is lost.
 
 A client that polls every two seconds sees every movement, because of the ten-second hold. `count` is there for clients that ask less often.
 

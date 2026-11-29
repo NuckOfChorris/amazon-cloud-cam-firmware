@@ -4,7 +4,7 @@
 # /tmp/test-*.out. (A script, because a "pkill -f" typed into an ssh command
 # line also finds that command line.)
 #
-#   run_all_tests.sh [update|slotctl|ledd|mdns|claim|wifi|speakd ...]   (none: all)
+#   run_all_tests.sh [update|slotctl|ledd|mdns|claim|wifi|settings|clips|speakd ...]   (none: all)
 cd ~/cloud-cam/native || exit 1
 G="gcc -O2 -g -Wall -Wextra -fsanitize=undefined -fno-sanitize-recover=undefined -fstack-protector-all -D_FORTIFY_SOURCE=3"
 {
@@ -21,14 +21,14 @@ G="gcc -O2 -g -Wall -Wextra -fsanitize=undefined -fno-sanitize-recover=undefined
 } > /tmp/test-build.out 2>&1 || { echo "BUILD FAILED"; cat /tmp/test-build.out; exit 1; }
 [ -s /tmp/test-build.out ] && { echo "build warnings:"; cat /tmp/test-build.out; }
 stop_all() {
-	pkill -f otad-host; pkill -x speakd-host; pkill -x keyd-host; pkill -x ledd-host; pkill -x mdnsd-host; pkill -x wifid-host
+	pkill -f otad-host; pkill -x speakd-host; pkill -x rtspserve-host; pkill -x keyd-host; pkill -x ledd-host; pkill -x mdnsd-host; pkill -x wifid-host
 }
 verdict() {
 	echo "$1: $(grep -c '^ok ' /tmp/test-$1.out) ok, $(grep -c '^FAIL' /tmp/test-$1.out) FAIL, $(tail -1 /tmp/test-$1.out)"
 	grep '^FAIL' /tmp/test-$1.out | cut -c1-400
 }
 cd ~/cloud-cam/rtsptest || exit 1
-WANT=${*:-update slotctl ledd mdns claim wifi speakd}
+WANT=${*:-update slotctl ledd mdns claim wifi settings clips speakd}
 for t in $WANT; do
 	stop_all 2> /dev/null
 	case $t in
@@ -38,6 +38,8 @@ for t in $WANT; do
 	mdns)    timeout 300 python3 pi_mdns_test.py > /tmp/test-mdns.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-mdns.out; verdict mdns ;;
 	claim)   timeout 400 python3 pi_claim_test.py > /tmp/test-claim.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-claim.out; verdict claim ;;
 	wifi)    timeout 480 python3 pi_wifi_test.py > /tmp/test-wifi.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-wifi.out; verdict wifi ;;
+	settings) timeout 200 python3 pi_settings_test.py > /tmp/test-settings.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-settings.out; verdict settings ;;
+	clips)   timeout 300 python3 pi_clips_test.py > /tmp/test-clips.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-clips.out; verdict clips ;;
 	speakd)  timeout 200 bash pi_speakd_test.sh > /tmp/test-speakd.out 2>&1 < /dev/null; echo "speakd: output of $(wc -l < /tmp/test-speakd.out) lines in /tmp/test-speakd.out (read it)" ;;
 	esac
 done

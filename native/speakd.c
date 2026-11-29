@@ -7,7 +7,8 @@
  *          [<info file> [<stream port> [<stream state file> [<keyd's dir>
  *          [<update file> <updater's status file>
  *          [<wifi request file> <wifid's status file>
- *          [<motion state file>]]]]]]]]]
+ *          [<motion state file> [<picture state file>
+ *          [<key frame file> [<clips directory>]]]]]]]]]]]]
  *
  *   GET  /info            {"id": "<twelve digits>", "name": "cloudcam-...",
  *                          "model": "PB04JL", "firmware": "bench14",
@@ -17,7 +18,11 @@
  *                         api 4: /status has ir_fixed and ir_level, and
  *                         /ir-fixed and /ir-level exist; api 5: /wifi;
  *                         api 6: /motion, /motion-sensitivity, and motion
- *                         in /status)
+ *                         in /status; api 7: the picture settings, /privacy,
+ *                         /light, /light-colour, /health, /time, and night,
+ *                         light_level and motion_level in /status; api 8:
+ *                         /motion-zones, /snapshot; api 9: /record,
+ *                         /record-space, /clips)
  *                         (id, name and firmware from the info file that the
  *                         Ethernet start-up script writes)
  *   POST /play            body: a WAV file (16-bit samples, one or two
@@ -28,9 +33,73 @@
  *                          "mic_volume": 10, "night_vision": "auto",
  *                          "viewers": 0, "status_light": true,
  *                          "ir_fixed": false, "ir_level": 50,
- *                          "motion": false, "motion_sensitivity": 66}
+ *                          "motion": false, "motion_sensitivity": 66,
+ *                          "motion_level": 0, "night": false,
+ *                          "light_level": 57, "flip": false,
+ *                          "mirror": false, "bitrate": 3146,
+ *                          "key_frame_distance": 30, "frame_rate": 30,
+ *                          "privacy": false, "light": false,
+ *                          "light_colour": "ffffff"}
  *                         viewers: how many clients are taking the stream
  *                         motion: null when the detector is not running
+ *                         night: whether the picture is in night vision now
+ *                         (null when the pipeline is not running)
+ *                         light_level: the light sensor, lux (null without
+ *                         a reading)
+ *   GET  /flip, /mirror   on or off        the picture upside down, left to right
+ *   GET  /bitrate         3146             kbit/s, 200 to 8000
+ *   GET  /key-frame-distance   30          frames, 5 to 300
+ *   GET  /frame-rate      30               a second, 1 to 30 (night vision
+ *                                          lowers the sensor's rate in the
+ *                                          dark by itself, whatever this says)
+ *   GET  /motion-zones    0,0,100,20;60,50,40,50     parts of the picture in
+ *                         which motion is ignored: up to four rectangles,
+ *                         each left,top,width,height in per cent of the
+ *                         picture, separated by ";". Empty: none
+ *   PUT  /motion-zones    body: the same; an empty body takes them all away
+ *   GET  /snapshot        the stream's latest key frame as a small H.264
+ *                         file (video/h264; parameter sets and one frame): a
+ *                         still picture, at most a few seconds old, without
+ *                         opening the stream. Any H.264 decoder makes a
+ *                         picture of it (ffmpeg -i snapshot.h264 still.jpg).
+ *                         503 while there is no picture, 409 with privacy on
+ *   GET  /record          off              on: while something moves, the
+ *                         picture is also written to a clip on the camera
+ *                         (native/rtspserve.c: from the key frame before
+ *                         the movement until ten seconds after it, two
+ *                         minutes a clip at most, no sound)
+ *   GET  /record-space    200              megabytes the clips may take, 20
+ *                         to 400; the oldest are deleted to make room
+ *   GET  /clips           {"clips": [{"name": "1796000000-360-12000",
+ *                          "bytes": 1500000}, ...], "used": 1500000,
+ *                          "space": 200, "record": true}
+ *                         a clip's name: seconds since 1970 at its start,
+ *                         frames, milliseconds long
+ *   GET  /clips/<name>    the clip: H.264 with start codes (video/h264).
+ *                         "ffmpeg -r <frames a second> -i clip.h264 -c copy
+ *                         clip.mp4" makes a file every player takes
+ *   DELETE /clips/<name>  deletes it
+ *   GET  /privacy         off              on: no picture, no microphone. The
+ *                         stream's pipeline is ended and not started again,
+ *                         the stream's port is closed, the light is steady
+ *                         red. The speaker and this service go on working.
+ *                         An update is refused meanwhile (409).
+ *   GET  /light           off              the front light as a lamp
+ *   PUT  each of these    body: on or off, or the number. Followed within
+ *                         a second or two (native/gstrun.c, native/ledd.c)
+ *   GET  /light-colour    ffffff
+ *   PUT  /light-colour    body: six hexadecimal digits, red green blue. The
+ *                         brightness is in them: 400000 is a dim red
+ *   GET  /health          {"uptime": 86400, "time": 1796000000,
+ *                          "temperature": 57.0, "memory_free": 41000,
+ *                          "tmp_used": 3, "clock_settable": true}
+ *                         uptime in seconds, time in seconds since 1970 by
+ *                         the camera's clock, temperature in degrees Celsius
+ *                         (the hotter of the board's two sensors),
+ *                         memory_free in kB (free, buffers and cache),
+ *                         tmp_used: per cent of the RAM disk in use
+ *   PUT  /time            body: seconds since 1970. Sets the camera's clock,
+ *                         which starts in the past after every restart
  *   GET  /status-light    on
  *   PUT  /status-light    body: on or off. Off: the light stays dark while
  *                         the stream is in use (a fault still flashes)
@@ -155,10 +224,16 @@
 #include <netinet/tcp.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <dirent.h>
+#include <linux/capability.h>
+#include <sys/prctl.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 
 #include "api-level.h"
 #include "common.h"
@@ -188,6 +263,47 @@ static const char *update_status;	/* otad's status file */
 static const char *wifi_request;	/* where a request is put down for wifid, or NULL */
 static const char *wifi_status;	/* wifid's status file */
 static const char *motion_path = "/tmp/motion/state";	/* written by gstrun, in a directory of root's */
+static const char *picture_path = "/tmp/motion/picture";	/* written by gstrun, beside it */
+static const char *keyframe_path = "/tmp/state/keyframe";	/* written by rtspserve */
+static const char *clips_dir = "/data/bench/clips";	/* rtspserve's clips of motion */
+#define CLIPS_LIST_MAX 1000	/* clips in one answer */
+#define CLIP_STEM_MAX 32	/* "<ten digits>-<frames>-<milliseconds>" */
+#define CLIP_SEND_SECONDS 20	/* a download that does not move for this long is given up */
+#define KEYFRAME_STALE_S 10	/* rtspserve writes it every two seconds while there is a picture */
+#define KEYFRAME_MAX (1024 * 1024)
+static int clock_ours;		/* this process may set the camera's clock */
+#define PICTURE_STALE_S 8	/* gstrun writes the picture file every two seconds */
+#define NIGHT_FIRST 2		/* the night vision element's night states, as in native/gstrun.c */
+#define NIGHT_LAST 7
+#define LIGHT_COLOUR_DEFAULT 0xffffff
+#define LIGHT_COLOUR_MAX 0xffffff
+/* The clock: nothing before the year this was written is believed, and
+ * nothing near the end of a 32-bit time. */
+#define TIME_MIN 1767225600L	/* 1 Jan 2026, 00:00 UTC */
+#define TIME_MAX 2145916800L	/* 1 Jan 2038 */
+#define ZONES_MAX 4		/* as in native/gstrun.c */
+#define ZONES_TEXT_MAX 64	/* four of "100,100,100,100" and their separators, and room */
+#define THERMAL_ZONES 2
+#define THERMAL_PATH "/sys/class/thermal/thermal_zone%d/temp"	/* thousandths of a degree */
+
+/* The settings that are a number or a switch and need nothing done here but
+ * storing: somebody else follows the file (native/gstrun.c the picture ones
+ * and "privacy", native/ledd.c "light"). */
+static const struct setting {
+	const char *path, *file;
+	int min, max, fallback, is_switch;
+} settings[] = {
+	{ "/flip", "flip", 0, 1, 0, 1 },
+	{ "/mirror", "mirror", 0, 1, 0, 1 },
+	{ "/bitrate", "bitrate", 200, 8000, 3146, 0 },	/* kbit/s; the chip starts at 3,145,728 bit/s */
+	{ "/key-frame-distance", "key-frame-distance", 5, 300, 30, 0 },
+	{ "/frame-rate", "frame-rate", 1, 30, 30, 0 },
+	{ "/privacy", "privacy", 0, 1, 0, 1 },
+	{ "/light", "light", 0, 1, 0, 1 },
+	{ "/record", "record", 0, 1, 0, 1 },		/* followed by native/rtspserve.c */
+	{ "/record-space", "record-space", 20, 400, 200, 0 },	/* megabytes for its clips */
+};
+#define SETTINGS (sizeof(settings) / sizeof(settings[0]))
 static unsigned char box_pk[32], box_sk[32];	/* made at every start, for /claim */
 static int claim_failures;
 
@@ -299,6 +415,101 @@ static int write_setting(const char *name, int v)
 	return 0;
 }
 
+/* Motion zones: up to four rectangles in which the detector is to see
+ * nothing, as "left,top,width,height" in per cent of the picture, separated
+ * by ";". Returns the number of zones and writes the text again in one
+ * agreed form (no spaces, no leading zeros) into out; -1 for anything else. */
+static int zones_text(const char *text, char *out, size_t outsz)
+{
+	size_t at = 0;
+	int zones = 0;
+
+	out[0] = 0;
+	while (isspace((unsigned char)*text))
+		text++;
+	while (*text) {
+		long v[4];
+		int i;
+
+		if (zones >= ZONES_MAX)
+			return -1;
+		for (i = 0; i < 4; i++) {
+			char *end;
+
+			if (!isdigit((unsigned char)*text))
+				return -1;
+			v[i] = strtol(text, &end, 10);
+			if (end - text > 3 || v[i] > 100)
+				return -1;
+			text = end;
+			if (i < 3 && *text++ != ',')
+				return -1;
+		}
+		if (v[2] < 1 || v[3] < 1 || v[0] + v[2] > 100 || v[1] + v[3] > 100)
+			return -1;
+		at += snprintf(out + at, outsz - at, "%s%ld,%ld,%ld,%ld", zones ? ";" : "", v[0], v[1], v[2], v[3]);
+		if (at >= outsz)
+			return -1;
+		zones++;
+		if (*text == ';' && isdigit((unsigned char)text[1]))
+			text++;
+		else
+			break;
+	}
+	while (isspace((unsigned char)*text))
+		text++;
+	return *text ? -1 : zones;
+}
+
+/* The stored zones in that form; empty when there are none or the file is
+ * not as it should be. */
+static void read_zones(char *out, size_t outsz)
+{
+	char path[200], text[ZONES_TEXT_MAX + 2] = "";
+	FILE *f;
+	size_t n;
+
+	snprintf(path, sizeof(path), "%s/motion-zones", settings_dir);
+	f = fopen(path, "r");
+	if (f) {
+		n = fread(text, 1, sizeof(text) - 1, f);
+		text[n] = 0;
+		fclose(f);
+	}
+	if (zones_text(text, out, outsz) < 0)
+		out[0] = 0;
+}
+
+static int write_zones(const char *text)
+{
+	char path[200], tmp[210];
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/motion-zones", settings_dir);
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	f = fopen(tmp, "w");
+	if (!f)
+		return -1;
+	fprintf(f, "%s\n", text);
+	if (fclose(f) || rename(tmp, path))
+		return -1;
+	return 0;
+}
+
+/* One of the table's settings as it stands. */
+static int setting_value(const char *file)
+{
+	size_t i;
+	int v;
+
+	for (i = 0; i < SETTINGS; i++)
+		if (!strcmp(settings[i].file, file)) {
+			v = read_setting(file, settings[i].fallback, settings[i].max);
+			return v < settings[i].min ? settings[i].fallback : v;
+		}
+	return 0;
+}
+
 static int read_volume(void)
 {
 	return read_setting("speaker-volume", 60, 100);
@@ -336,6 +547,24 @@ static int word_is(const unsigned char *body, const char *word)
 		if (!isspace(*body))
 			return 0;
 	return 1;
+}
+
+/* The body as a number: digits only (seven at most), white space after them
+ * allowed. Anything else: -1. */
+static int number_is(const unsigned char *body)
+{
+	int n = 0, v = 0;
+
+	if (!body)
+		return -1;
+	for (; isdigit(*body); body++, n++)
+		v = n < 7 ? v * 10 + (*body - '0') : v;
+	if (!n || n > 7)
+		return -1;
+	for (; *body; body++)
+		if (!isspace(*body))
+			return -1;
+	return v;
 }
 
 /* One value of the info file (lines "key=value") into out; empty when the
@@ -416,6 +645,239 @@ static int motion_now(int *count, int *level)
 	if (*level < 0)
 		*level = 0;
 	return on;
+}
+
+/* What gstrun's picture file says: the night vision element's state and the
+ * light sensor's reading in lux. Returns 0, or -1 when the pipeline is not
+ * running (no file, or one that has grown old); *light is -1 without a
+ * reading. */
+static int picture_now(int *state, int *light)
+{
+	char line[64];
+	struct stat st;
+	FILE *f;
+
+	*state = *light = -1;
+	if (stat(picture_path, &st) < 0 || time(NULL) - st.st_mtime > PICTURE_STALE_S)
+		return -1;
+	f = fopen(picture_path, "r");
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f)) {
+		if (!strncmp(line, "night_state=", 12))
+			*state = atoi(line + 12);
+		else if (!strncmp(line, "light=", 6))
+			*light = atoi(line + 6);
+	}
+	fclose(f);
+	return *state < 0 ? -1 : 0;
+}
+
+/* The first number in a small file of the system's, or -1. */
+static long number_in(const char *path)
+{
+	FILE *f = fopen(path, "r");
+	long v = -1;
+
+	if (f) {
+		if (fscanf(f, "%ld", &v) != 1)
+			v = -1;
+		fclose(f);
+	}
+	return v;
+}
+
+/* A clip's name without its ending: <digits>-<digits>-<digits>. */
+static int clip_stem(const char *name, size_t n)
+{
+	size_t i = 0;
+	int part, digits;
+
+	if (!n || n > CLIP_STEM_MAX)
+		return 0;
+	for (part = 0; part < 3; part++) {
+		for (digits = 0; i < n && isdigit((unsigned char)name[i]); i++)
+			digits++;
+		if (!digits || digits > 10)
+			return 0;
+		if (part < 2 && (i >= n || name[i++] != '-'))
+			return 0;
+	}
+	return i == n;
+}
+
+/* GET /clips: the clips of motion that rtspserve has recorded. */
+static void clips_list(int fd)
+{
+	size_t cap = 256 + CLIPS_LIST_MAX * (CLIP_STEM_MAX + 40), at;
+	char *text = malloc(cap), head[160], path[300];
+	long long used = 0;
+	struct dirent *e;
+	int count = 0, h;
+	DIR *d;
+
+	if (!text) {
+		respond(fd, "500 Internal Server Error", "", "{\"error\": \"no memory\"}\n");
+		return;
+	}
+	at = snprintf(text, cap, "{\"clips\": [");
+	d = opendir(clips_dir);
+	while (d && (e = readdir(d)) != NULL) {
+		size_t n = strlen(e->d_name);
+		struct stat st;
+
+		if (n < 6 || strcmp(e->d_name + n - 5, ".h264") || !clip_stem(e->d_name, n - 5))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", clips_dir, e->d_name);
+		if (lstat(path, &st) < 0 || !S_ISREG(st.st_mode))
+			continue;
+		used += st.st_size;
+		if (count < CLIPS_LIST_MAX) {
+			at += snprintf(text + at, cap - at, "%s{\"name\": \"%.*s\", \"bytes\": %ld}", count ? ", " : "",
+				       (int)(n - 5), e->d_name, (long)st.st_size);
+			count++;
+		}
+	}
+	if (d)
+		closedir(d);
+	at += snprintf(text + at, cap - at, "], \"used\": %lld, \"space\": %d, \"record\": %s}\n", used,
+		       setting_value("record-space"), setting_value("record") ? "true" : "false");
+	h = snprintf(head, sizeof(head),
+		     "HTTP/1.1 200 OK\r\nServer: speakd\r\nContent-Type: application/json\r\nContent-Length: %lu\r\n"
+		     "Connection: close\r\n\r\n", (unsigned long)at);
+	if (send_all(fd, (unsigned char *)head, h) == 0)
+		send_all(fd, (unsigned char *)text, at);
+	free(text);
+}
+
+/* GET /clips/<name>: one clip, as it lies on the camera (H.264 with start
+ * codes). A clip can be tens of megabytes, and this service does one thing
+ * at a time: so a child of a child sends it (its parent leaves at once and
+ * is collected here, the sender is init's to collect), and the service is
+ * free for the next request. */
+static void clip_send(int fd, const char *stem)
+{
+	char path[300], head[200];
+	struct stat st;
+	pid_t pid;
+	int file;
+
+	snprintf(path, sizeof(path), "%s/%s.h264", clips_dir, stem);
+	file = open(path, O_RDONLY | O_NOFOLLOW);
+	if (file < 0 || fstat(file, &st) < 0 || !S_ISREG(st.st_mode)) {
+		if (file >= 0)
+			close(file);
+		respond(fd, "404 Not Found", "", "{\"error\": \"no such clip\"}\n");
+		return;
+	}
+	pid = fork();
+	if (pid == 0) {
+		if (fork() == 0) {
+			static unsigned char part[64 * 1024];
+			struct timeval tv = { CLIP_SEND_SECONDS, 0 };
+			ssize_t n;
+			int h = snprintf(head, sizeof(head),
+					 "HTTP/1.1 200 OK\r\nServer: speakd\r\nContent-Type: video/h264\r\n"
+					 "Content-Length: %lld\r\nConnection: close\r\n\r\n", (long long)st.st_size);
+
+			setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+			if (send_all(fd, (unsigned char *)head, h) == 0)
+				while ((n = read(file, part, sizeof(part))) > 0)
+					if (send_all(fd, part, n) != 0)
+						break;
+		}
+		_exit(0);
+	}
+	close(file);
+	if (pid > 0)
+		waitpid(pid, NULL, 0);
+	else
+		respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not start the sender\"}\n");
+}
+
+/* GET /snapshot: the latest key frame of the stream, as rtspserve keeps it:
+ * a small H.264 file that any decoder turns into one picture. */
+static void snapshot(int fd)
+{
+	static unsigned char frame[KEYFRAME_MAX];
+	char head[200];
+	struct stat st;
+	ssize_t n = -1;
+	int file, h;
+
+	if (setting_value("privacy")) {
+		respond(fd, "409 Conflict", "", "{\"error\": \"privacy is on\"}\n");
+		return;
+	}
+	file = open(keyframe_path, O_RDONLY | O_NOFOLLOW);
+	if (file >= 0) {
+		if (fstat(file, &st) == 0 && S_ISREG(st.st_mode) && time(NULL) - st.st_mtime <= KEYFRAME_STALE_S)
+			n = read(file, frame, sizeof(frame));
+		close(file);
+	}
+	if (n <= 0 || n == (ssize_t)sizeof(frame)) {
+		respond(fd, "503 Service Unavailable", "", "{\"error\": \"no picture at the moment\"}\n");
+		return;
+	}
+	h = snprintf(head, sizeof(head),
+		     "HTTP/1.1 200 OK\r\nServer: speakd\r\nContent-Type: video/h264\r\nContent-Length: %ld\r\n"
+		     "Cache-Control: no-store\r\nConnection: close\r\n\r\n", (long)n);
+	if (send_all(fd, (unsigned char *)head, h) == 0) {
+		struct timeval tv = { 10, 0 };
+
+		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		send_all(fd, frame, n);
+	}
+}
+
+/* GET /health: how the camera itself is. */
+static void health_report(int fd)
+{
+	char line[96], temperature[32] = "null", path[64];
+	long uptime = number_in("/proc/uptime"), free_kb = 0, v, hottest = -1;
+	struct statvfs tmp;
+	int tmp_used = -1, i;
+	FILE *f = fopen("/proc/meminfo", "r");
+
+	if (f) {
+		while (fgets(line, sizeof(line), f))
+			if (sscanf(line, "MemFree: %ld", &v) == 1 || sscanf(line, "Buffers: %ld", &v) == 1 ||
+			    sscanf(line, "Cached: %ld", &v) == 1)
+				free_kb += v;
+		fclose(f);
+	}
+	for (i = 0; i < THERMAL_ZONES; i++) {
+		snprintf(path, sizeof(path), THERMAL_PATH, i);
+		v = number_in(path);
+		if (v > hottest)
+			hottest = v;
+	}
+	if (hottest > 0)
+		snprintf(temperature, sizeof(temperature), "%ld.%ld", hottest / 1000, hottest % 1000 / 100);
+	if (statvfs("/tmp", &tmp) == 0 && tmp.f_blocks)
+		tmp_used = (int)(100 - tmp.f_bavail * 100ULL / tmp.f_blocks);
+	respond(fd, "200 OK", "",
+		"{\"uptime\": %ld, \"time\": %ld, \"temperature\": %s, \"memory_free\": %ld, \"tmp_used\": %d, "
+		"\"clock_settable\": %s}\n",
+		uptime, (long)time(NULL), temperature, free_kb, tmp_used, clock_ours ? "true" : "false");
+}
+
+/* The camera has no clock that keeps time across a restart and asks no time
+ * server: whoever manages it tells it the time (PUT /time, seconds since
+ * 1970). To set the clock and nothing else, this process keeps that one
+ * privilege (CAP_SYS_TIME) when it gives up root. */
+static void keep_the_clock(void)
+{
+	struct __user_cap_header_struct h = { _LINUX_CAPABILITY_VERSION_3, 0 };
+	struct __user_cap_data_struct d[2];
+
+	memset(d, 0, sizeof(d));
+	d[0].permitted = d[0].effective = 1u << CAP_SYS_TIME;
+	if (syscall(SYS_capset, &h, d) == 0)
+		clock_ours = 1;
+	else
+		perror("speakd: the clock cannot be set from here");
+	prctl(PR_SET_KEEPCAPS, 0);
 }
 
 /* The first login that is accepted after a start leaves a mark beside the
@@ -1081,6 +1543,16 @@ static void serve(int fd)
 		}
 		mark_reached();
 		if (!strcmp(path, "/update") && !strcmp(method, "POST")) {
+			/* a new image is only kept when the camera is seen to work with
+			 * it, picture included (native/slotctl.c): with the picture
+			 * switched off it would be sent back */
+			if (setting_value("privacy")) {
+				tv.tv_sec = 1;
+				setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+				read_body(fd, NULL, length - have, DRAIN_SECONDS);
+				respond(fd, "409 Conflict", "", "{\"error\": \"switch privacy off first\"}\n");
+				return;
+			}
 			take_update(fd, (unsigned char *)end + 4, have, length);
 			return;
 		}
@@ -1109,18 +1581,102 @@ static void serve(int fd)
 			}
 		}
 		if (!strcmp(path, "/status") && !strcmp(method, "GET")) {
-			int count, level, moving = motion_now(&count, &level);
+			int count, level, moving = motion_now(&count, &level), state, light;
+			int picture = picture_now(&state, &light);
+			char lux[16] = "null", zones[ZONES_TEXT_MAX + 1];
 
+			/* with privacy on there is nothing to say about the picture, at
+			 * once and not only when the pipeline's files have grown old */
+			if (setting_value("privacy")) {
+				picture = -1;
+				moving = -1;
+			}
+			read_zones(zones, sizeof(zones));
+			if (picture == 0 && light >= 0)
+				snprintf(lux, sizeof(lux), "%d", light);
 			respond(fd, "200 OK", "",
 				"{\"playing\": %s, \"speaker_volume\": %d, \"mic_volume\": %d, \"night_vision\": \"%s\", "
 				"\"viewers\": %d, \"status_light\": %s, \"ir_fixed\": %s, \"ir_level\": %d, "
-				"\"motion\": %s, \"motion_sensitivity\": %d}\n",
+				"\"motion\": %s, \"motion_sensitivity\": %d, \"motion_level\": %d, "
+				"\"motion_zones\": \"%s\", \"motion_zones_max\": %d, "
+				"\"night\": %s, \"light_level\": %s, "
+				"\"flip\": %s, \"mirror\": %s, \"bitrate\": %d, \"key_frame_distance\": %d, \"frame_rate\": %d, "
+				"\"privacy\": %s, \"light\": %s, \"light_colour\": \"%06x\", "
+				"\"record\": %s, \"record_space\": %d}\n",
 				playing() ? "true" : "false", read_volume(), read_setting("mic-volume", 10, 12),
 				night_names[read_setting("night-vision", 0, 2)], viewers(),
 				read_setting("status-light", 1, 1) ? "true" : "false",
 				read_setting("ir-fixed", 0, 1) ? "true" : "false", read_setting("ir-level", IR_LEVEL_DEFAULT, 100),
 				moving < 0 ? "null" : moving ? "true" : "false",
-				read_setting("motion-sensitivity", MOTION_SENSITIVITY_DEFAULT, 100));
+				read_setting("motion-sensitivity", MOTION_SENSITIVITY_DEFAULT, 100), level, zones, ZONES_MAX,
+				picture < 0 ? "null" : state >= NIGHT_FIRST && state <= NIGHT_LAST ? "true" : "false", lux,
+				setting_value("flip") ? "true" : "false", setting_value("mirror") ? "true" : "false",
+				setting_value("bitrate"), setting_value("key-frame-distance"), setting_value("frame-rate"),
+				setting_value("privacy") ? "true" : "false", setting_value("light") ? "true" : "false",
+				(unsigned)read_setting("light-colour", LIGHT_COLOUR_DEFAULT, LIGHT_COLOUR_MAX),
+				setting_value("record") ? "true" : "false", setting_value("record-space"));
+		} else if (!strcmp(path, "/motion-zones") && !strcmp(method, "GET")) {
+			char zones[ZONES_TEXT_MAX + 1];
+
+			read_zones(zones, sizeof(zones));
+			respond(fd, "200 OK", "", "%s\n", zones);
+		} else if (!strcmp(path, "/motion-zones") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			char zones[ZONES_TEXT_MAX + 1];
+
+			if (got > ZONES_TEXT_MAX || zones_text(body ? (char *)body : "", zones, sizeof(zones)) < 0)
+				respond(fd, "400 Bad Request", "",
+					"{\"error\": \"up to %d zones as left,top,width,height in per cent, separated by ;\"}\n",
+					ZONES_MAX);
+			else if (write_zones(zones) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%s\n", zones);
+		} else if (!strcmp(path, "/clips") && !strcmp(method, "GET")) {
+			clips_list(fd);
+		} else if (!strncmp(path, "/clips/", 7) && (!strcmp(method, "GET") || !strcmp(method, "DELETE"))) {
+			const char *stem = path + 7;
+
+			if (!clip_stem(stem, strlen(stem))) {
+				respond(fd, "404 Not Found", "", "{\"error\": \"no such clip\"}\n");
+			} else if (!strcmp(method, "GET")) {
+				clip_send(fd, stem);
+			} else {
+				char file[300];
+
+				snprintf(file, sizeof(file), "%s/%s.h264", clips_dir, stem);
+				if (unlink(file) < 0)
+					respond(fd, "404 Not Found", "", "{\"error\": \"no such clip\"}\n");
+				else
+					respond(fd, "200 OK", "", "{\"deleted\": true}\n");
+			}
+		} else if (!strcmp(path, "/snapshot") && !strcmp(method, "GET")) {
+			snapshot(fd);
+		} else if (!strcmp(path, "/health") && !strcmp(method, "GET")) {
+			health_report(fd);
+		} else if (!strcmp(path, "/time") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			long v = body && isdigit(body[0]) && strlen((char *)body) < 12 ? atol((char *)body) : -1;
+			struct timespec t = { v, 0 };
+
+			if (v < TIME_MIN || v > TIME_MAX)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"seconds since 1970, of a year from 2026 to 2037\"}\n");
+			else if (!clock_ours || clock_settime(CLOCK_REALTIME, &t) < 0)
+				respond(fd, "503 Service Unavailable", "", "{\"error\": \"the clock cannot be set\"}\n");
+			else
+				respond(fd, "200 OK", "", "{\"time\": %ld}\n", (long)time(NULL));
+		} else if (!strcmp(path, "/light-colour") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%06x\n", (unsigned)read_setting("light-colour", LIGHT_COLOUR_DEFAULT, LIGHT_COLOUR_MAX));
+		} else if (!strcmp(path, "/light-colour") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			unsigned char rgb[3];
+			char hex[7];
+
+			/* six hexadecimal digits: red, green, blue */
+			if (!body || sscanf((char *)body, "%6[0-9a-fA-F]", hex) != 1 || strlen(hex) != 6 || !word_is(body, hex) ||
+			    unhex(hex, 6, rgb, 3) < 0)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"six hexadecimal digits: red, green, blue\"}\n");
+			else if (write_setting("light-colour", rgb[0] << 16 | rgb[1] << 8 | rgb[2]) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%02x%02x%02x\n", rgb[0], rgb[1], rgb[2]);
 		} else if (!strcmp(path, "/motion") && !strcmp(method, "GET")) {
 			int count, level, moving = motion_now(&count, &level);
 
@@ -1265,7 +1821,36 @@ static void serve(int fd)
 			else
 				respond(fd, "200 OK", "", "{\"playing\": true, \"bytes\": %ld}\n", got);
 		} else {
-			respond(fd, "404 Not Found", "", "{\"error\": \"no such thing here\"}\n");
+			const struct setting *t = NULL;
+			size_t i;
+
+			for (i = 0; i < SETTINGS; i++)
+				if (!strcmp(path, settings[i].path))
+					t = &settings[i];
+			if (t && !strcmp(method, "GET")) {
+				if (t->is_switch)
+					respond(fd, "200 OK", "", "%s\n", setting_value(t->file) ? "on" : "off");
+				else
+					respond(fd, "200 OK", "", "%d\n", setting_value(t->file));
+			} else if (t && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+				int v = t->is_switch ? (word_is(body, "on") ? 1 : word_is(body, "off") ? 0 : -1) : number_is(body);
+
+				if (v < t->min || v > t->max) {
+					if (t->is_switch)
+						respond(fd, "400 Bad Request", "", "{\"error\": \"on or off\"}\n");
+					else
+						respond(fd, "400 Bad Request", "", "{\"error\": \"a number from %d to %d\"}\n", t->min,
+							t->max);
+				} else if (write_setting(t->file, v) < 0) {
+					respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+				} else if (t->is_switch) {
+					respond(fd, "200 OK", "", "%s\n", v ? "on" : "off");
+				} else {
+					respond(fd, "200 OK", "", "%d\n", v);
+				}
+			} else {
+				respond(fd, "404 Not Found", "", "{\"error\": \"no such thing here\"}\n");
+			}
 		}
 		free(body);
 	}
@@ -1300,6 +1885,12 @@ int main(int argc, char **argv)
 	}
 	if (argc > 14 && strlen(argv[14]) < 200)
 		motion_path = argv[14];
+	if (argc > 15 && strlen(argv[15]) < 200)
+		picture_path = argv[15];
+	if (argc > 16 && strlen(argv[16]) < 200)
+		keyframe_path = argv[16];
+	if (argc > 17 && strlen(argv[17]) < 200)
+		clips_dir = argv[17];
 	crypto_box_keypair(box_pk, box_sk);
 	md5_self_test("speakd");
 	signal(SIGPIPE, SIG_IGN);
@@ -1314,8 +1905,13 @@ int main(int argc, char **argv)
 		perror("speakd: listen");
 		return 1;
 	}
-	if (argc > 3)
+	if (argc > 3 && atoi(argv[3]) > 0 && getuid() == 0) {
+		prctl(PR_SET_KEEPCAPS, 1);	/* see keep_the_clock() */
 		give_up_root("speakd", atoi(argv[3]), groups, 2);
+		keep_the_clock();
+	} else if (argc > 3) {
+		give_up_root("speakd", atoi(argv[3]), groups, 2);
+	}
 	fprintf(stderr, "speakd: listening on port %d as user %d, password file %s (%s)\n", port,
 		(int)getuid(), cred_path, have_cred ? "read" : "missing or not usable: nobody is served");
 

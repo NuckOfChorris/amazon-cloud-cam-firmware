@@ -106,6 +106,34 @@ try:
     content["text"] = "clients=0\nvideo=1\n"
     check("viewers gone: dark", wait_for(("0", "0", "0", "0"), 4), str(light()))
 
+    # the lamp and privacy (settings "light", "light-colour", "privacy")
+    def setting(name, value):
+        open(os.path.join(settings, name), "w").write(f"{value}\n")
+
+    setting("light-colour", 0x402000)
+    setting("light", 1)
+    check("lamp on: its colour, steady", wait_for(("0", "64", "32", "0"), 4), str(light()))
+    setting("light-colour", 0x000030)
+    check("another colour while it is on", wait_for(("0", "0", "0", "48"), 4), str(light()))
+    content["text"] = "clients=1\nvideo=1\n"
+    time.sleep(2.5)
+    check("a viewer does not change the lamp", light() == ("0", "0", "0", "48"), str(light()))
+    setting("privacy", 1)
+    content["text"] = None                      # with privacy on there is no stream program
+    check("privacy: steady red at 40, whatever the lamp says", wait_for(("0", "40", "0", "0"), 4), str(light()))
+    time.sleep(14)
+    check("privacy and no stream program for 14 s: still red, not a fault", light() == ("0", "40", "0", "0"), str(light()))
+    setting("privacy", 0)
+    content["text"] = "clients=0\nvideo=1\n"
+    check("privacy off and the picture back: the lamp again", wait_for(("0", "0", "0", "48"), 6), str(light()))
+    setting("light", 0)
+    check("lamp off: dark", wait_for(("0", "0", "0", "0"), 4), str(light()))
+    setting("light-colour", "rubbish")
+    setting("light", 1)
+    check("a colour that is not a number: white", wait_for(("0", "255", "255", "255"), 4), str(light()))
+    setting("light", 0)
+    check("lamp off again: dark", wait_for(("0", "0", "0", "0"), 4), str(light()))
+
     content["text"] = None                      # the stream program stops reporting
     time.sleep(10)
     check("state file ten seconds old: no change yet", light() == ("0", "0", "0", "0"), str(light()))

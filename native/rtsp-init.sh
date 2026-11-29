@@ -29,6 +29,21 @@
 # user 9999 ("nobody"). Everything written goes to /tmp, which is RAM.
 export HOME=/tmp
 export GST_REGISTRY=/tmp/gst-registry.bin
+# Amazon's night vision element writes a line for every reading of the light
+# sensor that fails, and with the motion detector running about one in ten
+# does: 2 MB a day into the RAM disk. Its messages are switched off; errors
+# that end the pipeline still reach gstrun as messages and are logged by it.
+export GST_DEBUG=gc6500nightvision:0
+# Privacy (the control service's PUT /privacy): while the setting says 1, no
+# pipeline is started, so nothing reads the picture or the microphone and the
+# stream's port is closed. gstrun ends a running pipeline when it sees the
+# setting; here the start waits until it is taken back.
+P=0
+while [ "$(cat /data/bench/settings/privacy 2> /dev/null)" = 1 ]; do
+	[ $P = 0 ] && echo "privacy: no pipeline is started" > /tmp/stream-mode.log
+	P=1
+	sleep 1
+done
 rm -f $GST_REGISTRY
 cd /tmp
 VIDEO="gc6500v4l2src device=/dev/video0 name=VideoSrc buffers=9 sensor-framerate=30 change-isp-framerate=true keyframe-max-dist=30 ! video/x-qbox,width=1920,height=1080,framerate=30/1 ! gc6500nightvision name=NightVision"
@@ -103,10 +118,12 @@ chmod 755 /tmp/state
 mkdir -p /tmp/motion
 chown root:root /tmp/motion
 chmod 755 /tmp/motion
-/bench/gstrun 0 "$PIPE" NightVision override-state /data/bench/settings/night-vision /data/bench/settings/ir-fixed /data/bench/settings/ir-level /data/bench/settings/motion-sensitivity /tmp/motion/state 2> /tmp/gst.log | (
-	STREAM_STATE=/tmp/state/stream /bench/rtspserve 8554 /data/bench/rtsp.conf 9999 /bench/speak $HOLD 2> /tmp/rtsp.log
+/bench/gstrun 0 "$PIPE" NightVision override-state /data/bench/settings/night-vision /data/bench/settings/ir-fixed /data/bench/settings/ir-level /data/bench/settings/motion-sensitivity /tmp/motion/state /data/bench/settings /dev/video0 /tmp/motion/picture 2> /tmp/gst.log | (
+	STREAM_STATE=/tmp/state/stream STREAM_KEYFRAME=/tmp/state/keyframe STREAM_CLIPS=/data/bench/clips STREAM_MOTION=/tmp/motion/state STREAM_SETTINGS=/data/bench/settings /bench/rtspserve 8554 /data/bench/rtsp.conf 9999 /bench/speak $HOLD 2> /tmp/rtsp.log
 	# rtspserve is no longer root and cannot end the pipeline: do it here
 	sleep 1
 	kill 0
 )
-sleep 5
+# straight on when the pipeline was ended for privacy; otherwise a pause, so
+# that a pipeline that cannot start does not spin
+[ "$(cat /data/bench/settings/privacy 2> /dev/null)" = 1 ] || sleep 5

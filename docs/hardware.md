@@ -458,7 +458,7 @@ Found late, so kept together here.
 | Part of the frame | What |
 |---|---|
 | Bytes 0 to 27 | The qbox header (size, `qbox`, version and flags, stream type, stream ID, sample flags, 64-bit time stamp in 90 kHz units) |
-| From byte 28, about 3600 bytes | A map of one byte per macroblock, 80 x 45. Amazon's motion detector judges by this |
+| From byte 28, 8160 bytes | A map of one byte per macroblock of 16 x 16 pixels, 120 x 68. Amazon's motion detector judges by this (the size follows from its zones, which are in pixels: see control-api.md) |
 | The stretch in between | Other statistics, not decoded. Large parts are zero |
 | Byte 130588 | A header of eleven 32-bit words: vector size 14400, type 2, 80, 45, flags (no motion vectors, cost present, one reference) |
 | Bytes 130632 to 145031 | 3600 entries of four bytes, big-endian: the encoder's cost for each macroblock. 4 to about 150 in a still scene |

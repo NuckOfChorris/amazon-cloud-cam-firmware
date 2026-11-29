@@ -3,6 +3,8 @@
  * using the GStreamer 1.0 libraries and Amazon's plugins that are already in
  * /system/lib (there is no gst-launch on the camera).
  *
+ *   gstrun list <element>       the element's properties: name, type, what
+ *                               it is for (there is no gst-inspect either)
  *   gstrun <seconds> "<pipeline description>"      (0 seconds: until an error)
  *   gstrun <seconds> "<pipeline description>" <element name> <property> <file>
  *   gstrun <seconds> "<pipeline description>" <element name> <property> <file>
@@ -10,6 +12,10 @@
  *   gstrun <seconds> "<pipeline description>" <element name> <property> <file>
  *          <infrared "fixed" file> <infrared level file>
  *          <motion sensitivity file> <motion state file>
+ *   gstrun <seconds> "<pipeline description>" <element name> <property> <file>
+ *          <infrared "fixed" file> <infrared level file>
+ *          <motion sensitivity file> <motion state file>
+ *          <settings directory> <video device> <picture state file>
  *
  * With the last three: once a second the file is read, and when the number
  * in it has changed (no file counts as 0), that property of that element is
@@ -37,7 +43,7 @@
  * camera (the element "motiondetect", /system/lib/gstreamer-1.0): it reads
  * the video chip's SECOND output (/dev/video1), on which the chip sends, for
  * every frame, its encoder's analysis of the picture (146 kB; the detector
- * judges by a map of one byte per macroblock, 80 x 45 of them, at the start
+ * judges by a map of one byte per macroblock, 120 x 68 of them, at the start
  * of it), and decides from that whether something moves. It needs no
  * decoding of the picture and costs next to nothing. For every frame it
  * puts out a record of 232 bytes ("MOTN"; output-mode=0), of which this
@@ -70,6 +76,38 @@
  *     are not something moving in the room.
  * The state file must lie in a directory that only root can write: this
  * program is root. It is made new each time and never opened through a link.
+ *
+ * With the last three as well:
+ *   - picture settings. The video chip shows its settings to Linux as V4L2
+ *     controls on the video device. Once a second the files below are read
+ *     in the settings directory, and when a number has changed, the control
+ *     is set (tested on the running stream, 30 Nov 2026: each acts at once):
+ *         flip                 0 or 1     the picture upside down
+ *         mirror               0 or 1     the picture left to right
+ *         bitrate              kbit/s     the encoder's target
+ *         key-frame-distance   frames     between two key frames
+ *         frame-rate           a second   the encoder's frame rate
+ *     No file: the control is left as the chip started it. (The chip's zoom,
+ *     pan, tilt and crop controls exist too, and do nothing with Amazon's
+ *     configuration of the chip: tried the same day.)
+ *   - motion zones: parts of the picture in which the detector is to see
+ *     nothing (a road, a tree in the wind). The file "motion-zones" holds up
+ *     to four rectangles, "left,top,width,height" in per cent of the
+ *     picture, separated by ";". They are handed to the detector's "zones"
+ *     property as rectangles in pixels, at the start and whenever the file
+ *     changes. (What that property means was found by replaying recorded
+ *     frames, 30 Nov 2026: rectangles to IGNORE, [x, y, width, height] in
+ *     pixels of the 1920 x 1080 picture; the detector takes fifteen.)
+ *   - privacy. When the file "privacy" in that directory holds 1, this
+ *     program switches the infrared LEDs off and ends with code 3: the
+ *     pipeline, and with it every reader of the picture and the microphone,
+ *     is gone. The stream script (native/rtsp-init.sh) does not start another
+ *     while the file says so.
+ *   - the picture state file, written every two seconds like the motion
+ *     one and under the same rule (a directory of root's):
+ *         night_state=1     the night vision element's state, as above
+ *         light=57          the light sensor's reading in lux, taken every
+ *                           ten seconds with Amazon's library; -1: no reading
  *
  * Linked against the camera's own libraries (bionic); see bionic_crt.h and
  * build.sh. Messages go to stderr so that stdout can carry data (fdsink fd=1).
@@ -115,10 +153,16 @@ int clock_gettime(int clock, long *seconds_and_nanoseconds);
 int rename(const char *from, const char *to);
 int fchmod(int fd, unsigned int mode);
 int unlink(const char *path);
+int ioctl(int fd, int request, ...);
+int snprintf(char *to, unsigned int size, const char *fmt, ...);
 
 /* from libgc6500util.so */
 void *gc6500_create_context(void);
 int gc6500_set_ir_led_power(void *context, unsigned int percent);
+/* The light sensor's reading times "times" (1, 10 or 100) into *sample;
+ * negative when it could not be read. (Arguments read from the library's
+ * code: it refuses any other multiplier.) */
+int gc6500_get_als_sample(void *context, int *sample, unsigned short times);
 
 /*
  * A stand-in for /proc/idme/alscal.
@@ -153,9 +197,29 @@ FILE *fdopen(int fd, const char *mode);
 #define ALS_FILE "/tmp/alscal"
 #define IDME_DEV "/dev/block/mmcblk0boot1"
 
+/*
+ * A stand-in for the video chip's configuration.
+ *
+ * Amazon's library boots the chip at every start of the pipeline and sends
+ * it /system/etc/geo/config.json: which processing objects the chip builds
+ * (one H.264 encoder, the analysis output for motion, the sound path). When
+ * the environment variable GEO_CONFIG names a file, the library is handed
+ * that one instead, by the same means as the calibration above. The chip's
+ * firmware knows more than Amazon's file asks of it.
+ */
+#define GEO_CONFIG_PATH "/system/etc/geo/config.json"
+char *getenv(const char *name);
+static const char *geo_config;
+
 static const char *stand_in(const char *path)
 {
-	return path && !strcmp(path, ALS_PROC) ? ALS_FILE : path;
+	if (!path)
+		return path;
+	if (!strcmp(path, ALS_PROC))
+		return ALS_FILE;
+	if (geo_config && !strcmp(path, GEO_CONFIG_PATH))
+		return geo_config;
+	return path;
 }
 
 /* MIPS o32 numbers: open is system call 4005; O_LARGEFILE is 0x2000. */
@@ -292,9 +356,20 @@ static int read_number(const char *file, int fallback, int max)
 #define IR_REPEATS (5 * TICKS)	/* after a change: set it for this many looks */
 #define IR_KEEP (60 * TICKS)	/* and then once in this many */
 
-static void follow_infrared(GstElement *pipe, const char *element, const char *fixed_file, const char *level_file)
+/* Amazon's library for the video chip: one context for everything here. */
+static void *chip(void)
 {
 	static void *context;
+
+	if (!context)
+		context = gc6500_create_context();
+	return context;
+}
+
+static int night_state = -1;	/* the night vision element's state as last read */
+
+static void follow_infrared(GstElement *pipe, const char *element, const char *fixed_file, const char *level_file)
+{
 	static int last_state = -1, last_fixed, last_level = -1, repeats, since;
 	int state = 0, fixed = read_number(fixed_file, 0, 1), level = read_number(level_file, IR_ELEMENT_NIGHT, 100);
 	int night, r;
@@ -304,6 +379,7 @@ static void follow_infrared(GstElement *pipe, const char *element, const char *f
 		return;
 	g_object_get(e, "current-state", &state, (char *)0);
 	gst_object_unref(e);
+	night_state = state;
 	night = state >= NV_NIGHT_FIRST && state <= NV_NIGHT_LAST;
 	if (state != last_state)
 		dprintf(2, "gstrun: night vision state %d (%s)\n", state, night ? "night" : "day");
@@ -319,9 +395,7 @@ static void follow_infrared(GstElement *pipe, const char *element, const char *f
 		repeats = 0;
 	}
 	if (repeats > 0) {
-		if (!context)
-			context = gc6500_create_context();
-		r = context ? gc6500_set_ir_led_power(context, level) : -1;
+		r = chip() ? gc6500_set_ir_led_power(chip(), level) : -1;
 		if (repeats == IR_REPEATS || repeats == 1 || r)
 			dprintf(2, "gstrun: infrared LEDs %s %d %% (returned %d)\n", fixed ? "fixed at" : "handed back at", level, r);
 		repeats--;
@@ -382,7 +456,9 @@ static int motion_listen(GstElement *pipe)
 	return ok;
 }
 
-static void motion_write(const char *file, int on, unsigned int count, long changed, unsigned int level)
+/* A state file for the control service, which is not root: a few lines of
+ * "key=value", readable by all. */
+static void state_write(const char *file, const char *text)
 {
 	char tmp[200], *p = tmp;
 	const char *q = file;
@@ -400,9 +476,190 @@ static void motion_write(const char *file, int on, unsigned int count, long chan
 	if (fd < 0)
 		return;
 	fchmod(fd, 0644);	/* whatever the mask is: the control service, not root, reads this */
-	dprintf(fd, "motion=%d\ncount=%u\nchanged=%ld\nlevel=%u\n", on, count, changed, level);
+	dprintf(fd, "%s", text);
 	close(fd);
 	rename(tmp, file);
+}
+
+static void motion_write(const char *file, int on, unsigned int count, long changed, unsigned int level)
+{
+	char text[120];
+
+	snprintf(text, sizeof(text), "motion=%d\ncount=%u\nchanged=%ld\nlevel=%u\n", on, count, changed, level);
+	state_write(file, text);
+}
+
+/* ---- picture settings, privacy, the picture state ---- */
+#define VIDIOC_S_CTRL 0xc008561c	/* _IOWR('V', 28, struct v4l2_control); the same number on MIPS */
+struct v4l2_control {
+	unsigned int id;
+	int value;
+};
+
+/* A setting's file name, the chip's control, the numbers allowed, and what
+ * the number is multiplied by, or (negative) divided into. */
+static const struct picture_setting {
+	const char *name;
+	unsigned int control;
+	int min, max, scale;
+} picture_settings[] = {
+	{ "flip", 0x0c00007d, 0, 1, 1 },		/* "Vertical Flip" */
+	/* "Horizontal Flip" is 1 in the picture as Amazon set it up: the
+	 * sensor is mounted that way round. So "mirror" 0 is 1 there. */
+	{ "mirror", 0x0c00007e, 0, 1, 0 },
+	{ "bitrate", 0x0c000005, 200, 8000, 1000 },	/* "Bitrate", bits a second */
+	{ "key-frame-distance", 0x0c00000a, 5, 300, 1 },	/* "GOP Length", frames */
+	{ "frame-rate", 0x0c000001, 1, 30, -10000000 },	/* "frame interval", units of 100 ns */
+};
+#define PICTURE_SETTINGS (sizeof(picture_settings) / sizeof(picture_settings[0]))
+#define LIGHT_EVERY (10 * TICKS)	/* looks between two readings of the light sensor */
+#define LIGHT_TRIES 5			/* a reading that fails is tried again a second later, this often */
+#define PICTURE_WRITE_EVERY (2 * TICKS)
+
+static int setting_now(const char *dir, const char *name, int min, int max)
+{
+	char path[200];
+	int v;
+
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	v = read_number(path, -1, max);
+	return v < min ? -1 : v;
+}
+
+static void follow_picture(const char *dir, const char *device)
+{
+	static int applied[PICTURE_SETTINGS], first = 1;
+	unsigned int i;
+	int fd = -1;
+
+	if (first) {
+		for (i = 0; i < PICTURE_SETTINGS; i++)
+			applied[i] = -1;
+		first = 0;
+	}
+	for (i = 0; i < PICTURE_SETTINGS; i++) {
+		const struct picture_setting *p = &picture_settings[i];
+		int v = setting_now(dir, p->name, p->min, p->max);
+		struct v4l2_control c;
+
+		if (v < 0 || v == applied[i])
+			continue;
+		applied[i] = v;
+		if (fd < 0)
+			fd = open(device, 2, 0);	/* read and write */
+		if (fd < 0) {
+			dprintf(2, "gstrun: cannot open %s for the picture settings\n", device);
+			return;
+		}
+		c.id = p->control;
+		c.value = p->scale > 0 ? v * p->scale : p->scale < 0 ? -p->scale / v : !v;
+		dprintf(2, "gstrun: %s %d: control %08x set to %d (returned %d)\n", p->name, v, c.id, c.value,
+			ioctl(fd, VIDIOC_S_CTRL, &c));
+	}
+	if (fd >= 0)
+		close(fd);
+}
+
+/* ---- motion zones ---- */
+#define PICTURE_WIDTH 1920	/* as in the pipeline's description */
+#define PICTURE_HEIGHT 1080
+#define ZONES_MAX 4
+#define PER_CENT 100
+
+/* "left,top,width,height;..." in per cent into the detector's JSON in
+ * pixels. Returns the number of zones, or -1 when the text is anything but
+ * that: digits, commas and semicolons, every rectangle inside the picture. */
+static int zones_json(const char *text, char *out, unsigned int size)
+{
+	unsigned int at = 0;
+	int zones = 0;
+
+	at += snprintf(out + at, size - at, "[");
+	while (*text) {
+		int v[4], i;
+
+		if (zones >= ZONES_MAX)
+			return -1;
+		for (i = 0; i < 4; i++) {
+			int digits = 0;
+
+			for (v[i] = 0; *text >= '0' && *text <= '9' && digits < 3; text++, digits++)
+				v[i] = v[i] * 10 + (*text - '0');
+			if (!digits || *text != (i < 3 ? ',' : *text == ';' ? ';' : 0))
+				return -1;
+			if (*text)
+				text++;
+		}
+		if (v[2] < 1 || v[3] < 1 || v[0] + v[2] > PER_CENT || v[1] + v[3] > PER_CENT)
+			return -1;
+		at += snprintf(out + at, size - at, "%s[%d,%d,%d,%d]", zones ? "," : "", v[0] * PICTURE_WIDTH / PER_CENT,
+			       v[1] * PICTURE_HEIGHT / PER_CENT, v[2] * PICTURE_WIDTH / PER_CENT,
+			       v[3] * PICTURE_HEIGHT / PER_CENT);
+		if (at >= size - 2)
+			return -1;
+		zones++;
+	}
+	snprintf(out + at, size - at, "]");
+	return zones;
+}
+
+static void follow_zones(GstElement *pipe, const char *dir)
+{
+	static char applied[96] = "?";
+	char path[200], text[96], json[200];
+	int fd, n = 0, zones;
+	GstElement *e;
+
+	snprintf(path, sizeof(path), "%s/motion-zones", dir);
+	fd = open(path, 0, 0);
+	if (fd >= 0) {
+		n = read(fd, text, sizeof(text) - 1);
+		close(fd);
+	}
+	if (n < 0)
+		n = 0;
+	while (n > 0 && (text[n - 1] == '\n' || text[n - 1] == '\r' || text[n - 1] == ' '))
+		n--;
+	text[n] = 0;
+	if (!strcmp(text, applied))
+		return;
+	strcpy(applied, text);
+	zones = zones_json(text, json, sizeof(json));
+	if (zones < 0) {
+		dprintf(2, "gstrun: the motion zones file is not as it should be: no zone is used\n");
+		strcpy(json, "[]");
+		zones = 0;
+	}
+	e = gst_bin_get_by_name(pipe, "Motion");
+	if (!e)
+		return;
+	gst_util_set_object_arg(e, "zones", json);
+	gst_object_unref(e);
+	dprintf(2, "gstrun: motion is ignored in %d zone%s: %s\n", zones, zones == 1 ? "" : "s", json);
+}
+
+static void picture_state(const char *file, int tick)
+{
+	static int light = -1, failures;
+	char text[80];
+
+	/* With the motion detector running about one reading in ten fails (the
+	 * night vision element sees the same): the last good one is kept
+	 * until several in a row have failed. */
+	if (tick % LIGHT_EVERY == 0 || (failures && failures < LIGHT_TRIES && tick % TICKS == 0)) {
+		int sample = -1;
+
+		if (chip() && gc6500_get_als_sample(chip(), &sample, 1) >= 0 && sample >= 0) {
+			light = sample;
+			failures = 0;
+		} else if (++failures >= LIGHT_TRIES) {
+			light = -1;
+		}
+	}
+	if (tick % PICTURE_WRITE_EVERY == 0) {
+		snprintf(text, sizeof(text), "night_state=%d\nlight=%d\n", night_state, light);
+		state_write(file, text);
+	}
 }
 
 static void follow_motion(GstElement *pipe, const char *sensitivity_file, const char *state_file, int tick)
@@ -481,6 +738,38 @@ static void follow_motion(GstElement *pipe, const char *sensitivity_file, const 
 	}
 }
 
+/* ---- "list": an element's properties ---- */
+GstElement *gst_element_factory_make(const char *factory, const char *name);
+void **g_object_class_list_properties(void *object_class, unsigned int *count);
+const char *g_type_name(unsigned long type);
+/* the start of a GParamSpec (32-bit) */
+struct param_spec {
+	void *g_class;
+	const char *name;
+	unsigned int flags;
+	unsigned long value_type, owner_type;
+	const char *nick, *blurb;
+};
+
+static int list_properties(const char *factory)
+{
+	GstElement *e;
+	struct param_spec **specs;
+	unsigned int count = 0, i;
+
+	gst_init(0, 0);
+	e = gst_element_factory_make(factory, 0);
+	if (!e) {
+		dprintf(2, "gstrun: no element \"%s\"\n", factory);
+		return 1;
+	}
+	specs = (struct param_spec **)g_object_class_list_properties(*(void **)e, &count);
+	for (i = 0; i < count; i++)
+		dprintf(1, "%-28s %-12s %s%s  %s\n", specs[i]->name, g_type_name(specs[i]->value_type),
+			specs[i]->flags & 1 ? "r" : "-", specs[i]->flags & 2 ? "w" : "-", specs[i]->blurb ? specs[i]->blurb : "");
+	return 0;
+}
+
 #define GST_STATE_NULL 1
 #define GST_STATE_PLAYING 4
 #define GST_MESSAGE_EOS (1 << 0)
@@ -492,7 +781,7 @@ int main(int argc, char **argv, char **envp)
 	GError *err = 0;
 	GstElement *pipe;
 	GstBus *bus;
-	int seconds, i, r, failed = 0, tick, motion = 0;
+	int seconds, i, r, failed = 0, tick, motion = 0, private = 0;
 	char applied[8] = "0";
 
 	(void)envp;
@@ -500,9 +789,16 @@ int main(int argc, char **argv, char **envp)
 		dprintf(2, "usage: gstrun <seconds> \"<pipeline>\"\n");
 		return 2;
 	}
+	if (!strcmp(argv[1], "list"))
+		return list_properties(argv[2]);
 	seconds = atoi(argv[1]);
 	if (strstr(argv[2], "nightvision"))
 		prepare_alscal();
+	geo_config = getenv("GEO_CONFIG");
+	if (geo_config && !geo_config[0])
+		geo_config = 0;
+	if (geo_config)
+		dprintf(2, "gstrun: the video chip is given %s as its configuration\n", geo_config);
 	gst_init(0, 0);
 	pipe = gst_parse_launch(argv[2], &err);
 	if (err) {
@@ -544,11 +840,29 @@ int main(int argc, char **argv, char **envp)
 			follow_infrared(pipe, argv[3], argv[6], argv[7]);
 		if (motion)
 			follow_motion(pipe, argv[8], argv[9], tick);
+		if (argc >= 13) {
+			if (tick % TICKS == 0) {
+				if (setting_now(argv[10], "privacy", 1, 1) == 1) {
+					private = 1;
+					break;
+				}
+				follow_picture(argv[10], argv[11]);
+				if (motion)
+					follow_zones(pipe, argv[10]);
+			}
+			if (argv[12][0] != '-')	/* "-": no picture state (a test beside the real pipeline) */
+				picture_state(argv[12], tick);
+		}
 	}
 	i = tick / TICKS;
+	if (private) {
+		/* while the chip still answers: it does not once the pipeline is gone */
+		r = chip() ? gc6500_set_ir_led_power(chip(), 0) : -1;
+		dprintf(2, "gstrun: PRIVACY: infrared LEDs off (returned %d); ending the pipeline\n", r);
+	}
 	r = gst_element_set_state(pipe, GST_STATE_NULL);
 	dprintf(2, "gstrun: stopped after %d s, set NULL returned %d\n", i, r);
-	return failed;
+	return private ? 3 : failed;
 }
 
 #include "bionic_crt.h"

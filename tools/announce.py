@@ -16,6 +16,17 @@ microphone volume and the day/night choice.
     python announce.py <credentials file> <host> ir-level [N]                (0 to 100 per cent; 0 is off)
     python announce.py <credentials file> <host> motion                      (is something moving; how often since the start)
     python announce.py <credentials file> <host> motion-sensitivity [N]      (0 off, 33 low, 66 medium, 100 high)
+    python announce.py <credentials file> <host> flip|mirror|privacy|light [on|off]
+    python announce.py <credentials file> <host> bitrate [kbit/s] | key-frame-distance [frames] | frame-rate [N]
+    python announce.py <credentials file> <host> light-colour [rrggbb]       (the front light as a lamp)
+    python announce.py <credentials file> <host> health                      (running time, temperature, memory, clock)
+    python announce.py <credentials file> <host> time now                    (set the camera's clock from this computer's)
+    python announce.py <credentials file> <host> motion-zones [<left,top,width,height;...> | none]   (per cent; ignored areas)
+    python announce.py <credentials file> <host> snapshot <file.h264>        (the stream's latest key frame)
+    python announce.py <credentials file> <host> record [on|off] | record-space [megabytes]   (clips of motion on the camera)
+    python announce.py <credentials file> <host> clips                       (the list)
+    python announce.py <credentials file> <host> clip <name> <file.h264>     (fetch one)
+    python announce.py <credentials file> <host> clip-delete <name>
 
 The credentials file has the two lines the owner keeps in his backup folder
 ("username: ..." and "password: ..."); the password is used for the HTTP
@@ -79,7 +90,38 @@ elif action == "identify":
     status, text = call("POST", "/identify", b"")
 elif action == "motion":
     status, text = call("GET", "/motion")
-elif action in ("mic-volume", "night-vision", "status-light", "ir-fixed", "ir-level", "motion-sensitivity"):
+elif action == "snapshot":
+    try:
+        with opener.open(base + "/snapshot", timeout=30) as r:
+            data = r.read()
+            open(rest[0], "wb").write(data)
+            status, text = r.status, f"{len(data)} bytes, {r.headers.get('Content-Type')}, saved to {rest[0]}"
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode(errors="replace").strip()
+elif action == "clips":
+    status, text = call("GET", "/clips")
+elif action == "clip-delete":
+    status, text = call("DELETE", "/clips/" + rest[0])
+elif action == "clip":
+    try:
+        with opener.open(base + "/clips/" + rest[0], timeout=120) as r:
+            data = r.read()
+            open(rest[1], "wb").write(data)
+            status, text = r.status, f"{len(data)} bytes, {r.headers.get('Content-Type')}, saved to {rest[1]}"
+    except urllib.error.HTTPError as e:
+        status, text = e.code, e.read().decode(errors="replace").strip()
+elif action == "motion-zones":
+    status, text = (call("PUT", "/motion-zones", b"" if rest[0] == "none" else rest[0].encode()) if rest
+                    else call("GET", "/motion-zones"))
+elif action == "health":
+    status, text = call("GET", "/health")
+elif action == "time":
+    import time
+
+    status, text = call("PUT", "/time", str(int(time.time()) if rest[0] == "now" else rest[0]).encode())
+elif action in ("mic-volume", "night-vision", "status-light", "ir-fixed", "ir-level", "motion-sensitivity", "flip",
+                "mirror", "privacy", "light", "bitrate", "key-frame-distance", "frame-rate", "light-colour", "record",
+                "record-space"):
     status, text = call("PUT", "/" + action, rest[0].encode()) if rest else call("GET", "/" + action)
 else:
     sys.exit("unknown action")
