@@ -1,0 +1,54 @@
+/*
+ * Signed image description for the bench U-Boot. Copies the structure of
+ * Amazon's own backup U-Boot image as read from the NOR chip
+ * (docs/reports/2026-11-26-nor-read.md): same node names, same property
+ * values, version 0. The first-stage loader asks for the configuration
+ * "pieconfig@1" by name.
+ *
+ *   mkimage -f bench.its -k <key dir with dev.key, dev.crt> -K ourkey.dtb -r bench.fit
+ */
+/dts-v1/;
+
+/ {
+	description = "Image with u-boot and FDT blob";
+	#address-cells = <1>;
+
+	images {
+		uboot@1 {
+			description = "Pie u-boot";
+			data = /incbin/("u-boot.bin");
+			type = "kernel";
+			arch = "mips";
+			os = "u_boot";
+			version = <0>;
+			compression = "none";
+			load = <0x80020000>;
+			hash@1 {
+				algo = "sha256";
+			};
+		};
+		fdt@1 {
+			description = "Dummy FDT blob";
+			data = /incbin/("dummy-fdt.dtb");
+			type = "flat_dt";
+			arch = "mips";
+			compression = "none";
+			hash@1 {
+				algo = "sha256";
+			};
+		};
+	};
+
+	configurations {
+		pieconfig@1 {
+			description = "Boot signed u-boot with FDT blob";
+			kernel = "uboot@1";
+			fdt = "fdt@1";
+			signature@1 {
+				algo = "sha256,rsa2048";
+				key-name-hint = "dev";
+				sign-images = "kernel";
+			};
+		};
+	};
+};

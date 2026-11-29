@@ -1,0 +1,1302 @@
+/*
+ * speakd: lets the home network make the camera's speaker say something.
+ * A very small web service, with the same user name and password as the
+ * video stream:
+ *
+ *   speakd <port> <password file> <user id> [<speak program> [<settings dir>
+ *          [<info file> [<stream port> [<stream state file> [<keyd's dir>
+ *          [<update file> <updater's status file>
+ *          [<wifi request file> <wifid's status file>]]]]]]]]
+ *
+ *   GET  /info            {"id": "<twelve digits>", "name": "cloudcam-...",
+ *                          "model": "PB04JL", "firmware": "bench14",
+ *                          "rtsp_port": 8554, "api": 4}: which unit this is
+ *                         (api 2: /status has viewers and status_light, and
+ *                         /status-light and /identify exist; api 3: /update;
+ *                         api 4: /status has ir_fixed and ir_level, and
+ *                         /ir-fixed and /ir-level exist; api 5: /wifi;
+ *                         api 6: /motion, /motion-sensitivity, and motion
+ *                         in /status)
+ *                         (id, name and firmware from the info file that the
+ *                         Ethernet start-up script writes)
+ *   POST /play            body: a WAV file (16-bit samples, one or two
+ *                         channels, any rate, up to 8 MB). Plays it.
+ *   POST /play?volume=40  the same, at this volume for this one sound
+ *   POST /stop            stops what is playing
+ *   GET  /status          {"playing": false, "speaker_volume": 60,
+ *                          "mic_volume": 10, "night_vision": "auto",
+ *                          "viewers": 0, "status_light": true,
+ *                          "ir_fixed": false, "ir_level": 50,
+ *                          "motion": false, "motion_sensitivity": 66}
+ *                         viewers: how many clients are taking the stream
+ *                         motion: null when the detector is not running
+ *   GET  /status-light    on
+ *   PUT  /status-light    body: on or off. Off: the light stays dark while
+ *                         the stream is in use (a fault still flashes)
+ *   POST /identify        the light flashes white for ten seconds
+ *   POST /update          body: a signed update file (tools/update_sign.py),
+ *                         up to 12 MB. It is only put down for the updater
+ *                         (native/otad.c, root), which checks the owner's
+ *                         signature, writes the image to the slot that is
+ *                         not running and restarts the camera. 202 means
+ *                         "received", not "installed": ask GET /update.
+ *   GET  /update          {"state": "idle", "detail": "", "name": "",
+ *                          "seq": 0, "last_name": "bench19",
+ *                          "last_slot": "b", "last_result": "installed"}
+ *                         state: idle, checking, writing, restarting,
+ *                         refused or failed (detail says why). seq: how
+ *                         many update files the updater has taken up since
+ *                         it started; whoever sent one waits for this to
+ *                         change before believing the state. last_*: the
+ *                         last update that was installed and what became of
+ *                         it: installed, trial (started, not yet confirmed)
+ *                         or not-running (the camera went back to the image
+ *                         before it).
+ *
+ * Giving the camera its login ("claiming"), the only requests without one:
+ *   GET  /claim           {"unclaimed": true, "window": false, "key": "<64 hex>"}
+ *                         unclaimed: the camera has no login. window: the
+ *                         button was pressed in the last five minutes, so a
+ *                         claim is accepted now. key: our public key for it.
+ *   POST /claim           body, three lines of hexadecimal: the sender's
+ *                         public key (32 bytes), a nonce (24 bytes), and
+ *                         "<user name>\n<password>" encrypted to our key
+ *                         (NaCl crypto_box: X25519, XSalsa20, Poly1305).
+ *                         Refused unless unclaimed and the window is open.
+ *   The new login never travels in the clear, so somebody listening on the
+ *   network does not learn it. This does not protect against somebody who
+ *   can alter traffic on the network during those five minutes. speakd
+ *   cannot install a login itself: it hands "user:hash" to keyd (root,
+ *   native/keyd.c), which checks the button's five minutes on its own.
+ *   GET  /speaker-volume  60
+ *   PUT  /speaker-volume  body: a number 0 to 100; used from the next sound on
+ *   GET  /mic-volume      10
+ *   PUT  /mic-volume      body: a number 0 to 12 (3 dB a step); set at once
+ *   GET  /night-vision    auto
+ *   PUT  /night-vision    body: auto, day or night; followed within a second
+ *   GET  /wifi            {"state": "completed", "current": 0,
+ *                          "address": "192.0.2.7", "signal": -58,
+ *                          "networks": ["686f6d65"], "max": 4,
+ *                          "country": "NZ", "seq": 1, "result": "stored",
+ *                          "key": "<64 hex>"}
+ *                         The Wi-Fi networks the camera remembers (their
+ *                         names in hexadecimal, preferred first; never
+ *                         their keys), which of them it is connected to
+ *                         (null: none), and how wpa_supplicant is ("off":
+ *                         Wi-Fi is not running). seq and result: requests
+ *                         handled, and what became of the last. key: our
+ *                         public key for POST /wifi.
+ *   POST /wifi            body, three lines of hexadecimal, as for /claim:
+ *                         the sender's public key, a nonce, and one of
+ *                           "add\n<name, hex>\n<WPA2 key, 64 hex>[\n<country>]"
+ *                           "remove\n<name, hex>"
+ *                         encrypted to our key. The WPA2 key is PBKDF2 of
+ *                         the password and the name, worked out by the
+ *                         sender: the password never comes here. The request
+ *                         is handed to wifid (root, native/wifid.c); 202
+ *                         means "received": ask GET /wifi until seq changes.
+ *   GET  /motion          {"motion": true, "count": 7, "level": 40,
+ *                          "sensitivity": 66}
+ *                         A small answer for asking often. motion: whether
+ *                         something moves in the picture (held for ten
+ *                         seconds after the last movement); null when the
+ *                         detector is not running. count: how often motion
+ *                         has started since the stream did, so that nobody
+ *                         who asks now and then misses one. level: how
+ *                         much, 0 to about 250, the highest of the last two
+ *                         seconds. The detector is Amazon's own, fed by the
+ *                         video chip's analysis of each frame; gstrun
+ *                         reports it (native/gstrun.c).
+ *   GET  /motion-sensitivity   66
+ *   PUT  /motion-sensitivity   body: a number 0 to 100 (0 off, 33 low, 66
+ *                         medium, 100 high); followed within a second
+ *   GET  /ir-fixed        off
+ *   PUT  /ir-fixed        body: on or off. Off: the infrared LEDs are as
+ *                         bright as Amazon's night vision makes them (it
+ *                         steps them by itself). On: they are held at
+ *                         /ir-level whenever it is night.
+ *   GET  /ir-level        50
+ *   PUT  /ir-level        body: a number 0 to 100 (per cent; 0 is off),
+ *                         used while /ir-fixed is on; followed within a
+ *                         second (native/gstrun.c does it)
+ *
+ * The settings are kept in files of the settings directory and so
+ * outlast a restart. The speaker volume is read by speak. The microphone
+ * volume is also set here, straight on the video chip's sound card, and by
+ * the stream script whenever the pipeline starts. The day/night choice is a
+ * number in a file that gstrun looks at every second and hands to Amazon's
+ * night vision element (0 automatic, 1 day, 2 night).
+ *
+ * How it is kept safe:
+ *   - HTTP Digest login (native/common.h) on every request; the password
+ *     file is the stream's (written by tools/stream_password.py). No file:
+ *     nobody gets in.
+ *   - only clients on one of the camera's own local networks
+ *   - it opens its port and reads the password file as root, then becomes
+ *     the given unprivileged user (groups "inet" and "audio") before it reads
+ *     anything from a client
+ *   - one request per connection, 4 kB of headers at most (all of them
+ *     within ten seconds), 8 MB of sound at most, time limits on everything
+ *     read; the address a login was made for must be the one asked for
+ *   - an update is never looked into or installed here: the login gets a
+ *     file as far as the updater's door and no further
+ *
+ * The playing itself is done by the "speak" program (native/speak.c), which
+ * gets the WAV file on its standard input; one sound at a time (409 while
+ * one is playing).
+ *
+ * Static, glibc; shares native/common.h with rtspserve. Build: native/build.sh.
+ */
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <sys/select.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+
+#include "api-level.h"
+#include "common.h"
+#include "sound.h"
+#include "third-party/tweetnacl/tweetnacl.h"
+
+#define HEADMAX 4096
+#define BODYMAX (8 * 1024 * 1024)
+#define NONCE_LIFE_S 300
+#define IR_LEVEL_DEFAULT 50	/* what Amazon's night vision sets when it goes to night */
+#define MOTION_SENSITIVITY_DEFAULT 66	/* as in native/gstrun.c */
+#define MOTION_STALE_S 8	/* gstrun writes the motion file every two seconds */
+#define UPDATE_MIN (1L << 20)	/* no image is smaller */
+#define UPDATE_MAX (12L * 1024 * 1024 + 4096)	/* the largest image the bootloader starts, and the update file's header */
+#define HEAD_SECONDS 10		/* for all of a request's headers */
+#define DRAIN_SECONDS 3		/* for a body that is only thrown away */
+#define UPDATE_SECONDS 180
+
+static char secret[33];
+static const char *speak_path = "/bench/speak";
+static const char *settings_dir = "/data/bench/settings";
+static const char *info_path = "/tmp/unit.info";
+static const char *state_path = "/tmp/state/stream";	/* written by rtspserve */
+static const char *keyd_dir = "/tmp/keyd";	/* keyd's flags: unclaimed, window */
+static const char *update_file;	/* where an update is put down for otad, or NULL */
+static const char *update_status;	/* otad's status file */
+static const char *wifi_request;	/* where a request is put down for wifid, or NULL */
+static const char *wifi_status;	/* wifid's status file */
+static unsigned char box_pk[32], box_sk[32];	/* made at every start, for /claim */
+static int claim_failures;
+
+#define CLAIM_BODY_MAX 1024
+#define CLAIM_USER_MAX 32
+#define CLAIM_PASS_MIN 8
+#define CLAIM_PASS_MAX 128
+#define CLAIM_FAILURES_MAX 10
+#define WIFI_BODY_MAX 700
+#define WIFI_PLAIN_MAX 160	/* "add", a name, a key and a country, with their line ends */
+#define WIFI_NETWORKS_MAX 4
+static int rtsp_port = 8554;
+static pid_t player;		/* the process group that is playing, or 0 */
+
+/* A nonce is "<seconds, hex>-<MD5 of seconds and our secret>": it can be
+ * checked later without keeping a list. */
+static void make_nonce(char *nonce)
+{
+	char text[80], hex[33];
+	long s = now_ms() / 1000;
+
+	snprintf(text, sizeof(text), "%lx:%s", s, secret);
+	md5_hex(text, hex);
+	sprintf(nonce, "%lx-%s", s, hex);
+}
+
+static int nonce_fresh(const char *nonce)
+{
+	char text[80], hex[33], *end;
+	long s = strtol(nonce, &end, 16), now = now_ms() / 1000;
+
+	if (*end != '-' || s > now || now - s > NONCE_LIFE_S)
+		return 0;
+	snprintf(text, sizeof(text), "%lx:%s", s, secret);
+	md5_hex(text, hex);
+	return !strcmp(end + 1, hex);
+}
+
+static void respond(int fd, const char *status, const char *extra, const char *fmt, ...)
+{
+	char body[900], head[1300];
+	va_list ap;
+	int n;
+
+	va_start(ap, fmt);
+	vsnprintf(body, sizeof(body), fmt, ap);
+	va_end(ap);
+	n = snprintf(head, sizeof(head),
+		     "HTTP/1.1 %s\r\nServer: speakd\r\n%sContent-Type: application/json\r\n"
+		     "Content-Length: %d\r\nConnection: close\r\n\r\n%s",
+		     status, extra, (int)strlen(body), body);
+	if (n > 0 && n < (int)sizeof(head))
+		send_all(fd, (unsigned char *)head, n);
+}
+
+/* Up to n bytes within the time given; returns how many came. */
+static long read_body(int fd, unsigned char *buf, long n, int seconds)
+{
+	unsigned char scratch[4096];	/* for a body that is only thrown away (buf is NULL) */
+	long got = 0;
+	long long deadline = now_ms() + seconds * 1000L;
+
+	while (got < n && now_ms() < deadline) {
+		long want = n - got;
+		ssize_t r;
+
+		if (!buf && want > (long)sizeof(scratch))
+			want = sizeof(scratch);
+		r = recv(fd, buf ? buf + got : scratch, want, 0);
+		if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+			continue;
+		if (r <= 0)
+			break;
+		got += r;
+	}
+	return got;
+}
+
+/* A setting: a number, 0 to max, in a file of the settings directory. */
+static int read_setting(const char *name, int fallback, int max)
+{
+	char path[200];
+	int v = fallback;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/%s", settings_dir, name);
+	f = fopen(path, "r");
+	if (f) {
+		if (fscanf(f, "%d", &v) != 1 || v < 0 || v > max)
+			v = fallback;
+		fclose(f);
+	}
+	return v;
+}
+
+static int write_setting(const char *name, int v)
+{
+	char path[200], tmp[210];
+	FILE *f;
+
+	snprintf(path, sizeof(path), "%s/%s", settings_dir, name);
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	f = fopen(tmp, "w");
+	if (!f)
+		return -1;
+	fprintf(f, "%d\n", v);
+	if (fclose(f) || rename(tmp, path))
+		return -1;
+	return 0;
+}
+
+static int read_volume(void)
+{
+	return read_setting("speaker-volume", 60, 100);
+}
+
+static int write_volume(int v)
+{
+	return write_setting("speaker-volume", v);
+}
+
+static const char *const night_names[3] = { "auto", "day", "night" };
+
+/* The microphone volume on the video chip's sound card. The card is only
+ * there while the stream's pipeline runs; the stream script sets the stored
+ * value itself each time it starts one. */
+static void apply_mic_volume(int v)
+{
+	int fd = open("/dev/snd/controlC1", O_RDWR);
+
+	if (fd < 0)
+		return;
+	if (set_control(fd, "Mic Capture Volume", v) < 0)
+		perror("speakd: microphone volume");
+	close(fd);
+}
+
+/* Is the body this one word (white space after it allowed)? */
+static int word_is(const unsigned char *body, const char *word)
+{
+	size_t n = strlen(word);
+
+	if (!body || strncmp((const char *)body, word, n))
+		return 0;
+	for (body += n; *body; body++)
+		if (!isspace(*body))
+			return 0;
+	return 1;
+}
+
+/* One value of the info file (lines "key=value") into out; empty when the
+ * file or the key is missing or the value holds anything but letters,
+ * digits, '-' and '.'. */
+static void info_value(const char *key, char *out, size_t outsz)
+{
+	FILE *f = fopen(info_path, "r");
+	char line[128];
+	size_t k = strlen(key), i;
+
+	out[0] = 0;
+	if (!f)
+		return;
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (!strncmp(line, key, k) && line[k] == '=') {
+			snprintf(out, outsz, "%s", line + k + 1);
+			break;
+		}
+	}
+	fclose(f);
+	for (i = 0; out[i]; i++)
+		if (!(isalnum((unsigned char)out[i]) || out[i] == '-' || out[i] == '.')) {
+			out[0] = 0;
+			break;
+		}
+}
+
+/* How many viewers the stream program reports; 0 when it is not reporting
+ * (its file is missing or has not been written for six seconds). */
+static int viewers(void)
+{
+	struct stat st;
+	char line[64];
+	int n = 0;
+	FILE *f;
+
+	if (stat(state_path, &st) < 0 || time(NULL) - st.st_mtime > 6)
+		return 0;
+	f = fopen(state_path, "r");
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+		if (!strncmp(line, "clients=", 8))
+			n = atoi(line + 8);
+	fclose(f);
+	return n < 0 ? 0 : n;
+}
+
+/* What gstrun's motion file says (it lies beside the stream's state file).
+ * Returns 1 or 0 for motion, -1 when the detector is not running (no file,
+ * or one that has grown old). */
+static int motion_now(int *count, int *level)
+{
+	char path[230], line[64], *slash;
+	struct stat st;
+	int on = 0;
+	FILE *f;
+
+	*count = *level = 0;
+	snprintf(path, sizeof(path) - 12, "%s", state_path);
+	slash = strrchr(path, '/');
+	strcpy(slash ? slash + 1 : path, "motion");
+	if (stat(path, &st) < 0 || time(NULL) - st.st_mtime > MOTION_STALE_S)
+		return -1;
+	f = fopen(path, "r");
+	if (!f)
+		return -1;
+	while (fgets(line, sizeof(line), f)) {
+		if (!strncmp(line, "motion=", 7))
+			on = atoi(line + 7) != 0;
+		else if (!strncmp(line, "count=", 6))
+			*count = atoi(line + 6);
+		else if (!strncmp(line, "level=", 6))
+			*level = atoi(line + 6);
+	}
+	fclose(f);
+	if (*count < 0)
+		*count = 0;
+	if (*level < 0)
+		*level = 0;
+	return on;
+}
+
+/* The first login that is accepted after a start leaves a mark beside the
+ * stream's state file: proof, for slotctl (native/slotctl.c), that the camera
+ * can be reached and managed with the image that is running. */
+static void mark_reached(void)
+{
+	static int done;
+	char path[230], *slash;
+	int fd;
+
+	if (done)
+		return;
+	snprintf(path, sizeof(path) - 12, "%s", state_path);
+	slash = strrchr(path, '/');
+	strcpy(slash ? slash + 1 : path, "reached");
+	fd = open(path, O_WRONLY | O_CREAT, 0644);
+	if (fd >= 0) {
+		close(fd);
+		done = 1;
+	}
+}
+
+/* Ask the light to flash: ledd looks at the time of this file. */
+static int ask_identify(void)
+{
+	char path[230], *slash;
+	int fd;
+
+	snprintf(path, sizeof(path) - 12, "%s", state_path);
+	slash = strrchr(path, '/');
+	strcpy(slash ? slash + 1 : path, "identify");
+	unlink(path);
+	fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return -1;
+	close(fd);
+	return 0;
+}
+
+/* TweetNaCl asks us for random bytes. */
+void randombytes(unsigned char *out, unsigned long long n)
+{
+	int fd = open("/dev/urandom", O_RDONLY);
+	unsigned long long got = 0;
+
+	while (fd >= 0 && got < n) {
+		ssize_t r = read(fd, out + got, n - got);
+
+		if (r <= 0)
+			break;
+		got += r;
+	}
+	if (fd >= 0)
+		close(fd);
+	if (got != n) {
+		fprintf(stderr, "speakd: no random numbers\n");
+		exit(1);
+	}
+}
+
+static int keyd_flag(const char *name)
+{
+	char path[260];
+
+	snprintf(path, sizeof(path), "%s/%s", keyd_dir, name);
+	return access(path, F_OK) == 0;
+}
+
+/* Exactly 2 * n hexadecimal digits at s into out; 0 when they were that. */
+static int unhex(const char *s, size_t digits, unsigned char *out, size_t n)
+{
+	size_t i;
+
+	if (digits != 2 * n)
+		return -1;
+	for (i = 0; i < n; i++) {
+		int hi = s[2 * i], lo = s[2 * i + 1];
+
+		if (!isxdigit(hi) || !isxdigit(lo))
+			return -1;
+		hi = isdigit(hi) ? hi - '0' : tolower(hi) - 'a' + 10;
+		lo = isdigit(lo) ? lo - '0' : tolower(lo) - 'a' + 10;
+		out[i] = hi << 4 | lo;
+	}
+	return 0;
+}
+
+/* POST /claim: the body's three lines. Returns the HTTP status to give. */
+static const char *take_claim(char *body, const char **why)
+{
+	unsigned char their_pk[32], nonce[24];
+	/* 16 bytes of padding, the 16-byte seal, the longest message, and room to spare */
+	static unsigned char c[16 + 16 + CLAIM_USER_MAX + 1 + CLAIM_PASS_MAX + 16], m[sizeof(c)];
+	char a1[CLAIM_USER_MAX + CLAIM_PASS_MAX + 40], ha1[33], path[230], tmp[240], *slash;
+	char *line[3], *user, *pass;
+	size_t len[3], clen, mlen, i, ulen, plen;
+	int k, fd, n;
+
+	for (k = 0; k < 3; k++) {
+		size_t raw;
+
+		line[k] = body;
+		raw = strcspn(body, "\n");
+		if (k < 2 && body[raw] != '\n') {
+			*why = "three lines of hexadecimal";
+			return "400 Bad Request";
+		}
+		len[k] = raw && body[raw - 1] == '\r' ? raw - 1 : raw;
+		body += raw + (k < 2);
+	}
+	clen = len[2] / 2;
+	if (unhex(line[0], len[0], their_pk, 32) < 0 || unhex(line[1], len[1], nonce, 24) < 0 || clen < 16 + 3 ||
+	    clen > 16 + CLAIM_USER_MAX + 1 + CLAIM_PASS_MAX || unhex(line[2], len[2], c + 16, clen) < 0) {
+		*why = "three lines of hexadecimal";
+		return "400 Bad Request";
+	}
+	memset(c, 0, 16);
+	if (crypto_box_open(m, c, 16 + clen, nonce, their_pk, box_sk) != 0) {
+		claim_failures++;
+		*why = "could not read the login";
+		return "400 Bad Request";
+	}
+	mlen = clen - 16;
+	user = (char *)m + 32;
+	user[mlen] = 0;
+	ulen = strcspn(user, "\n");
+	pass = user + ulen + 1;
+	plen = ulen < mlen ? mlen - ulen - 1 : 0;
+	*why = "a user name of a-z, 0-9, - and _ (1 to 32), a line end, a password of 8 to 128 printable characters";
+	if (ulen < 1 || ulen > CLAIM_USER_MAX || ulen >= mlen || plen < CLAIM_PASS_MIN || plen > CLAIM_PASS_MAX)
+		goto bad;
+	for (i = 0; i < ulen; i++)
+		if (!(islower((unsigned char)user[i]) || isdigit((unsigned char)user[i]) || user[i] == '-' || user[i] == '_'))
+			goto bad;
+	for (i = 0; i < plen; i++)
+		if (pass[i] < 0x20 || pass[i] > 0x7e)
+			goto bad;
+	user[ulen] = 0;
+	snprintf(a1, sizeof(a1), "%s:" REALM ":%s", user, pass);
+	md5_hex(a1, ha1);
+	snprintf(path, sizeof(path) - 16, "%s", state_path);
+	slash = strrchr(path, '/');
+	strcpy(slash ? slash + 1 : path, "claim-request");
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	n = snprintf(a1, sizeof(a1), "%s:%s\n", user, ha1);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	k = fd >= 0 && write(fd, a1, n) == n && close(fd) == 0 && rename(tmp, path) == 0;
+	memset(m, 0, sizeof(m));
+	memset(a1, 0, sizeof(a1));
+	if (!k) {
+		*why = "could not hand the login on";
+		return "500 Internal Server Error";
+	}
+	*why = NULL;
+	return "200 OK";
+bad:
+	memset(m, 0, sizeof(m));
+	claim_failures++;
+	return "400 Bad Request";
+}
+
+/* GET and POST /claim, the only requests answered without a login. */
+static void claim(int fd, const char *method, const char *head_end, long have, long length)
+{
+	char body[CLAIM_BODY_MAX + 1], key[65];
+	const char *status, *why = NULL;
+	int unclaimed = keyd_flag("unclaimed"), window = unclaimed && keyd_flag("window"), i;
+
+	if (!strcmp(method, "GET")) {
+		for (i = 0; i < 32; i++)
+			snprintf(key + 2 * i, 3, "%02x", box_pk[i]);
+		respond(fd, "200 OK", "", "{\"unclaimed\": %s, \"window\": %s, \"key\": \"%s\"}\n",
+			unclaimed ? "true" : "false", window ? "true" : "false", unclaimed ? key : "");
+		return;
+	}
+	if (strcmp(method, "POST")) {
+		respond(fd, "405 Method Not Allowed", "", "{\"error\": \"GET or POST\"}\n");
+		return;
+	}
+	if (length < 1 || length > CLAIM_BODY_MAX) {
+		respond(fd, "413 Payload Too Large", "", "{\"error\": \"at most %d bytes\"}\n", CLAIM_BODY_MAX);
+		return;
+	}
+	if (have > length)
+		have = length;
+	memcpy(body, head_end, have);
+	if (have + read_body(fd, (unsigned char *)body + have, length - have, 10) != length) {
+		respond(fd, "400 Bad Request", "", "{\"error\": \"the body stopped short\"}\n");
+		return;
+	}
+	body[length] = 0;
+	if (!unclaimed)
+		respond(fd, "409 Conflict", "", "{\"error\": \"the camera already has a login\"}\n");
+	else if (!window)
+		respond(fd, "403 Forbidden", "", "{\"error\": \"press the button on the camera first\"}\n");
+	else if (claim_failures >= CLAIM_FAILURES_MAX)
+		respond(fd, "429 Too Many Requests", "", "{\"error\": \"too many failed attempts\"}\n");
+	else {
+		status = take_claim(body, &why);
+		if (why)
+			respond(fd, status, "", "{\"error\": \"%s\"}\n", why);
+		else
+			respond(fd, status, "", "{\"claimed\": true}\n");
+	}
+	memset(body, 0, sizeof(body));
+}
+
+/* One value of the updater's status file ("key=value" lines) into out,
+ * with nothing in it that could break a JSON string. 0 when the file is
+ * there. */
+static char update_text[1024];	/* the status file as it was read last */
+
+/* Reads the updater's status file, all of it at once; 0 when it is there. */
+static int update_read(void)
+{
+	int fd = update_status ? open(update_status, O_RDONLY | O_NOFOLLOW) : -1;
+	ssize_t n;
+
+	update_text[0] = 0;
+	if (fd < 0)
+		return -1;
+	n = read(fd, update_text, sizeof(update_text) - 1);
+	close(fd);
+	if (n < 0)
+		return -1;
+	update_text[n] = 0;
+	return 0;
+}
+
+static void text_value(const char *text, const char *key, char *out, size_t outsz);
+
+static void update_value(const char *key, char *out, size_t outsz)
+{
+	text_value(update_text, key, out, outsz);
+}
+
+/* One value of "key=value" lines, with nothing in it that could break a
+ * JSON string. */
+static void text_value(const char *text, const char *key, char *out, size_t outsz)
+{
+	size_t klen = strlen(key), i, n;
+	const char *p = text;
+
+	out[0] = 0;
+	while (*p) {
+		const char *eol = strchr(p, '\n');
+
+		n = eol ? (size_t)(eol - p) : strlen(p);
+		if (n > klen && !strncmp(p, key, klen) && p[klen] == '=') {
+			n -= klen + 1;
+			if (n >= outsz)
+				n = outsz - 1;
+			memcpy(out, p + klen + 1, n);
+			out[n] = 0;
+		}
+		if (!eol)
+			break;
+		p = eol + 1;
+	}
+	for (i = 0; out[i]; i++)
+		if (out[i] < 32 || out[i] > 126 || out[i] == '"' || out[i] == '\\')
+			out[i] = '?';
+}
+
+static void update_report(int fd)
+{
+	char state[24], detail[200], name[24], seq[12], last_name[24], last_slot[4], last_result[16];
+
+	if (update_read() < 0) {
+		respond(fd, "503 Service Unavailable", "", "{\"error\": \"the updater is not running\"}\n");
+		return;
+	}
+	update_value("state", state, sizeof(state));
+	update_value("detail", detail, sizeof(detail));
+	update_value("name", name, sizeof(name));
+	update_value("seq", seq, sizeof(seq));
+	update_value("last_name", last_name, sizeof(last_name));
+	update_value("last_slot", last_slot, sizeof(last_slot));
+	update_value("last_result", last_result, sizeof(last_result));
+	respond(fd, "200 OK", "",
+		"{\"state\": \"%s\", \"detail\": \"%s\", \"name\": \"%s\", \"seq\": %d, \"last_name\": \"%s\", "
+		"\"last_slot\": \"%s\", \"last_result\": \"%s\"}\n",
+		state, detail, name, atoi(seq), last_name, last_slot, last_result);
+}
+
+/* POST /update: the body goes straight into a file beside the place where
+ * the updater looks, and is moved there when all of it has come. first/have:
+ * what arrived with the headers. Nothing of it is looked at here. */
+static void take_update(int fd, const unsigned char *first, long have, long length)
+{
+	static unsigned char chunk[16384];
+	char part[260], state[24] = "";
+	long got = 0;
+	long long deadline = now_ms() + UPDATE_SECONDS * 1000L;
+	const char *refuse = NULL, *text = "";
+	int out = -1;
+
+	if (update_file && strlen(update_file) <= sizeof(part) - 8 && update_read() == 0)
+		update_value("state", state, sizeof(state));
+	if (!state[0]) {
+		refuse = "503 Service Unavailable";
+		text = "the updater is not running";
+	} else if (!strcmp(state, "checking") || !strcmp(state, "writing") || !strcmp(state, "restarting")) {
+		refuse = "409 Conflict";
+		text = "an update is being installed";
+	} else if (length < UPDATE_MIN) {
+		refuse = "400 Bad Request";
+		text = "send an update file";
+	} else {
+		snprintf(part, sizeof(part), "%s.part", update_file);
+		unlink(part);
+		out = open(part, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+		if (out < 0) {
+			refuse = "500 Internal Server Error";
+			text = "no place to put it";
+		}
+	}
+	if (refuse) {
+		/* take what the client is sending, so that it reads our answer */
+		read_body(fd, NULL, length - have, 30);
+		respond(fd, refuse, "", "{\"error\": \"%s\"}\n", text);
+		return;
+	}
+	fchmod(out, 0600);
+	while (got < length) {
+		const unsigned char *p = chunk;
+		long n;
+
+		if (got < have) {
+			p = first + got;
+			n = have - got;
+		} else {
+			ssize_t r;
+
+			if (now_ms() > deadline)
+				break;
+			n = length - got > (long)sizeof(chunk) ? (long)sizeof(chunk) : length - got;
+			r = recv(fd, chunk, n, 0);
+			if (r < 0 && errno == EINTR)
+				continue;
+			if (r <= 0)
+				break;
+			n = r;
+		}
+		got += n;
+		while (n > 0) {
+			ssize_t w = write(out, p, n);
+
+			if (w < 0 && errno == EINTR)
+				continue;
+			if (w <= 0)
+				break;
+			p += w;
+			n -= w;
+		}
+		if (n > 0) {
+			read_body(fd, NULL, length - got, 30);
+			got = -1;
+			break;
+		}
+	}
+	if (close(out) < 0 || got != length) {
+		unlink(part);
+		if (got < 0)
+			respond(fd, "507 Insufficient Storage", "", "{\"error\": \"it could not be stored\"}\n");
+		else
+			respond(fd, "400 Bad Request", "", "{\"error\": \"the body stopped short\"}\n");
+		return;
+	}
+	if (rename(part, update_file) < 0) {
+		unlink(part);
+		respond(fd, "500 Internal Server Error", "", "{\"error\": \"it could not be handed over\"}\n");
+		return;
+	}
+	fprintf(stderr, "speakd: an update of %ld bytes was handed to the updater\n", length);
+	respond(fd, "202 Accepted", "", "{\"update\": \"received\", \"bytes\": %ld}\n", length);
+}
+
+/* GET /wifi: what wifid's status file says, and our key for POST /wifi. */
+static void wifi_report(int fd)
+{
+	static char text[1024], names[WIFI_NETWORKS_MAX * 70 + 8];
+	char state[24], address[24], v[72], result[90], country[4], current[8] = "null", signal[16] = "null", key[65];
+	int file = wifi_status ? open(wifi_status, O_RDONLY | O_NOFOLLOW) : -1, i, count;
+	ssize_t n = file >= 0 ? read(file, text, sizeof(text) - 1) : -1;
+	size_t at = 0;
+
+	if (file >= 0)
+		close(file);
+	if (n < 0) {
+		respond(fd, "503 Service Unavailable", "", "{\"error\": \"Wi-Fi is not looked after in this image\"}\n");
+		return;
+	}
+	text[n] = 0;
+	text_value(text, "state", state, sizeof(state));
+	text_value(text, "address", address, sizeof(address));
+	text_value(text, "result", result, sizeof(result));
+	text_value(text, "country", country, sizeof(country));
+	text_value(text, "current", v, sizeof(v));
+	if (isdigit((unsigned char)v[0]) && !v[1])
+		strcpy(current, v);
+	text_value(text, "signal", v, sizeof(v));
+	if (v[0] == '-' && strlen(v) < 6 && atoi(v) < 0)
+		snprintf(signal, sizeof(signal), "%d", atoi(v));
+	text_value(text, "count", v, sizeof(v));
+	count = atoi(v);
+	names[0] = 0;
+	for (i = 0; i < count && i < WIFI_NETWORKS_MAX; i++) {
+		char name[16];
+		size_t k;
+
+		snprintf(name, sizeof(name), "ssid%d", i);
+		text_value(text, name, v, sizeof(v));
+		for (k = 0; v[k]; k++)
+			if (!isxdigit((unsigned char)v[k]))
+				v[0] = 0;
+		at += snprintf(names + at, sizeof(names) - at, "%s\"%s\"", i ? ", " : "", v);
+	}
+	text_value(text, "seq", v, sizeof(v));
+	for (i = 0; i < 32; i++)
+		snprintf(key + 2 * i, 3, "%02x", box_pk[i]);
+	respond(fd, "200 OK", "",
+		"{\"state\": \"%s\", \"current\": %s, \"address\": \"%s\", \"signal\": %s, \"networks\": [%s], "
+		"\"max\": %d, \"country\": \"%s\", \"seq\": %d, \"result\": \"%s\", \"key\": \"%s\"}\n",
+		state, current, address, signal, names, WIFI_NETWORKS_MAX, country, atoi(v), result, key);
+}
+
+/* POST /wifi: opens the sealed request and hands it to wifid as one line.
+ * Returns the status line; *why is the error text, or NULL. */
+static const char *take_wifi(char *body, const char **why)
+{
+	unsigned char their_pk[32], nonce[24];
+	static unsigned char c[16 + 16 + WIFI_PLAIN_MAX + 16], m[sizeof(c)];
+	char tmp[260], *line[3], *text;
+	size_t len[3], clen, mlen, i;
+	int k, fd, ok;
+
+	for (k = 0; k < 3; k++) {
+		size_t raw;
+
+		line[k] = body;
+		raw = strcspn(body, "\n");
+		if (k < 2 && body[raw] != '\n') {
+			*why = "three lines of hexadecimal";
+			return "400 Bad Request";
+		}
+		len[k] = raw && body[raw - 1] == '\r' ? raw - 1 : raw;
+		body += raw + (k < 2);
+	}
+	clen = len[2] / 2;
+	if (unhex(line[0], len[0], their_pk, 32) < 0 || unhex(line[1], len[1], nonce, 24) < 0 || clen < 16 + 8 ||
+	    clen > 16 + WIFI_PLAIN_MAX || unhex(line[2], len[2], c + 16, clen) < 0) {
+		*why = "three lines of hexadecimal";
+		return "400 Bad Request";
+	}
+	memset(c, 0, 16);
+	if (crypto_box_open(m, c, 16 + clen, nonce, their_pk, box_sk) != 0) {
+		*why = "could not read the request (ask GET /wifi for the key again)";
+		return "400 Bad Request";
+	}
+	mlen = clen - 16;
+	text = (char *)m + 32;
+	/* letters and digits in lines: one line for wifid, which checks the rest */
+	for (i = 0; i < mlen; i++) {
+		if (text[i] == '\n')
+			text[i] = ' ';
+		else if (!isalnum((unsigned char)text[i])) {
+			memset(m, 0, sizeof(m));
+			*why = "add or remove, a name in hexadecimal, a key in hexadecimal";
+			return "400 Bad Request";
+		}
+	}
+	text[mlen] = '\n';
+	snprintf(tmp, sizeof(tmp), "%s.new", wifi_request);
+	unlink(tmp);
+	fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+	ok = fd >= 0 && write(fd, text, mlen + 1) == (ssize_t)(mlen + 1);
+	if (fd >= 0 && close(fd) < 0)
+		ok = 0;
+	ok = ok && rename(tmp, wifi_request) == 0;
+	memset(m, 0, sizeof(m));
+	if (!ok) {
+		unlink(tmp);
+		*why = "could not hand the request on";
+		return "500 Internal Server Error";
+	}
+	*why = NULL;
+	return "202 Accepted";
+}
+
+static int playing(void)
+{
+	int status;
+
+	if (player && waitpid(player, &status, WNOHANG) != 0)
+		player = 0;
+	return player != 0;
+}
+
+/* A child of ours feeds the sound to "speak" and waits for it; we go back to
+ * answering requests. The child is its own process group, so /stop can end
+ * it and the player together. */
+static int start_playing(unsigned char *wav, long n, int volume)
+{
+	pid_t pid = fork();
+
+	if (pid < 0)
+		return -1;
+	if (pid == 0) {
+		int p[2];
+		pid_t sp;
+		long off = 0;
+
+		setpgid(0, 0);
+		signal(SIGPIPE, SIG_IGN);
+		if (pipe(p) < 0)
+			_exit(1);
+		sp = fork();
+		if (sp == 0) {
+			char vol[16];
+
+			dup2(p[0], 0);
+			close(p[0]);
+			close(p[1]);
+			snprintf(vol, sizeof(vol), "%d", volume);
+			if (volume >= 0)
+				execl(speak_path, "speak", "--volume", vol, "-", (char *)NULL);
+			else
+				execl(speak_path, "speak", "-", (char *)NULL);
+			_exit(127);
+		}
+		close(p[0]);
+		while (sp > 0 && off < n) {
+			ssize_t w = write(p[1], wav + off, n - off);
+
+			if (w < 0 && errno == EINTR)
+				continue;
+			if (w <= 0)
+				break;
+			off += w;
+		}
+		close(p[1]);
+		if (sp > 0)
+			waitpid(sp, NULL, 0);
+		_exit(0);
+	}
+	setpgid(pid, pid);
+	player = pid;
+	return 0;
+}
+
+static void serve(int fd)
+{
+	char head[HEADMAX + 1], method[8], path[128], val[700], nonce[72], extra[200], uri[300];
+	struct timeval tv = { 5, 0 };
+	int n = 0, one = 1, volume = -1, big;
+	long length = 0;
+	long long head_deadline = now_ms() + HEAD_SECONDS * 1000L;
+	char *end = NULL, *q;
+
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	tv.tv_sec = 1;
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+	while (n < HEADMAX) {
+		ssize_t r = recv(fd, head + n, HEADMAX - n, 0);
+
+		/* a client that sends its headers a byte at a time does not keep
+		 * everybody else waiting for hours */
+		if (r <= 0 || now_ms() > head_deadline)
+			return;
+		n += r;
+		head[n] = 0;
+		/* the first bytes of a body may already be here, and a body may hold
+		 * anything; strstr stops at a zero byte, so one inside the headers
+		 * simply means they are never found complete */
+		end = strstr(head, "\r\n\r\n");
+		if (end)
+			break;
+	}
+	if (!end || sscanf(head, "%7s %127s HTTP/1.%*d", method, path) != 2) {
+		respond(fd, "400 Bad Request", "", "{\"error\": \"bad request\"}\n");
+		return;
+	}
+	end[2] = 0;		/* the headers, each ending in CR LF */
+	if (header(head, "Content-Length", val, sizeof(val)))
+		length = strtol(val, NULL, 10);
+	big = !strcmp(path, "/update") && !strcmp(method, "POST");
+	if (length < 0 || length > (big ? UPDATE_MAX : BODYMAX)) {
+		respond(fd, "413 Payload Too Large", "", "{\"error\": \"at most %ld bytes\"}\n",
+			big ? UPDATE_MAX : (long)BODYMAX);
+		return;
+	}
+	if (!strncmp(path, "/claim", 6) && (path[6] == 0 || path[6] == '?')) {
+		claim(fd, method, end + 4, n - (end + 4 - head), length);
+		return;
+	}
+	/* what came with the headers already belongs to the body */
+	{
+		long have = n - (end + 4 - head);
+		unsigned char *body = NULL;
+		long got = 0;
+		int ok;
+
+		if (have > length)
+			have = length;
+		int waits = header(head, "Expect", extra, sizeof(extra)) && !strncasecmp(extra, "100-continue", 12);
+
+		ok = header(head, "Authorization", val, sizeof(val)) && auth_param(val, "nonce", nonce, sizeof(nonce)) &&
+		     nonce_fresh(nonce) && digest_ok(val, method, nonce);
+		/* the login must have been made for this very address: one caught
+		 * on the network for another request is of no use here */
+		if (ok) {
+			const char *u = uri;
+
+			ok = auth_param(val, "uri", uri, sizeof(uri)) != 0;
+			if (ok && !strncmp(u, "http://", 7))
+				u = strchr(u + 7, '/');
+			ok = ok && u && !strcmp(u, path);
+		}
+		if (waits && ok)
+			send_all(fd, (const unsigned char *)"HTTP/1.1 100 Continue\r\n\r\n", 25);
+		if (!ok) {
+			/* take what the client is sending, so that it reads our answer and
+			 * tries again; not for long, and not at all from a client that
+			 * said it would wait for our word before sending */
+			if (!waits) {
+				tv.tv_sec = 1;
+				setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+				read_body(fd, NULL, length - have, DRAIN_SECONDS);
+			}
+			make_nonce(nonce);
+			snprintf(extra, sizeof(extra),
+				 "WWW-Authenticate: Digest realm=\"" REALM "\", nonce=\"%s\", qop=\"auth\"\r\n", nonce);
+			respond(fd, "401 Unauthorized", extra, "{\"error\": \"log in\"}\n");
+			return;
+		}
+		mark_reached();
+		if (!strcmp(path, "/update") && !strcmp(method, "POST")) {
+			take_update(fd, (unsigned char *)end + 4, have, length);
+			return;
+		}
+		if (length) {
+			body = malloc(length + 1);
+			if (!body) {
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"no memory\"}\n");
+				return;
+			}
+			memcpy(body, end + 4, have);
+			got = have + read_body(fd, body + have, length - have, 30);
+			body[got] = 0;
+			if (got != length) {
+				free(body);
+				respond(fd, "400 Bad Request", "", "{\"error\": \"the body stopped short\"}\n");
+				return;
+			}
+		}
+		q = strchr(path, '?');
+		if (q) {
+			*q++ = 0;
+			if (!strncmp(q, "volume=", 7)) {
+				volume = atoi(q + 7);
+				if (volume < 0 || volume > 100)
+					volume = -1;
+			}
+		}
+		if (!strcmp(path, "/status") && !strcmp(method, "GET")) {
+			int count, level, moving = motion_now(&count, &level);
+
+			respond(fd, "200 OK", "",
+				"{\"playing\": %s, \"speaker_volume\": %d, \"mic_volume\": %d, \"night_vision\": \"%s\", "
+				"\"viewers\": %d, \"status_light\": %s, \"ir_fixed\": %s, \"ir_level\": %d, "
+				"\"motion\": %s, \"motion_sensitivity\": %d}\n",
+				playing() ? "true" : "false", read_volume(), read_setting("mic-volume", 10, 12),
+				night_names[read_setting("night-vision", 0, 2)], viewers(),
+				read_setting("status-light", 1, 1) ? "true" : "false",
+				read_setting("ir-fixed", 0, 1) ? "true" : "false", read_setting("ir-level", IR_LEVEL_DEFAULT, 100),
+				moving < 0 ? "null" : moving ? "true" : "false",
+				read_setting("motion-sensitivity", MOTION_SENSITIVITY_DEFAULT, 100));
+		} else if (!strcmp(path, "/motion") && !strcmp(method, "GET")) {
+			int count, level, moving = motion_now(&count, &level);
+
+			respond(fd, "200 OK", "", "{\"motion\": %s, \"count\": %d, \"level\": %d, \"sensitivity\": %d}\n",
+				moving < 0 ? "null" : moving ? "true" : "false", count, level,
+				read_setting("motion-sensitivity", MOTION_SENSITIVITY_DEFAULT, 100));
+		} else if (!strcmp(path, "/motion-sensitivity") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%d\n", read_setting("motion-sensitivity", MOTION_SENSITIVITY_DEFAULT, 100));
+		} else if (!strcmp(path, "/motion-sensitivity") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			int v = body ? atoi((char *)body) : -1;
+
+			if (!body || !isdigit(body[0]) || v < 0 || v > 100)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"a number from 0 to 100\"}\n");
+			else if (write_setting("motion-sensitivity", v) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%d\n", v);
+		} else if (!strcmp(path, "/ir-fixed") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%s\n", read_setting("ir-fixed", 0, 1) ? "on" : "off");
+		} else if (!strcmp(path, "/ir-fixed") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			int v = word_is(body, "on") ? 1 : word_is(body, "off") ? 0 : -1;
+
+			if (v < 0)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"on or off\"}\n");
+			else if (write_setting("ir-fixed", v) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%s\n", v ? "on" : "off");
+		} else if (!strcmp(path, "/ir-level") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%d\n", read_setting("ir-level", IR_LEVEL_DEFAULT, 100));
+		} else if (!strcmp(path, "/ir-level") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			int v = body ? atoi((char *)body) : -1;
+
+			if (!body || !isdigit(body[0]) || v < 0 || v > 100)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"a number from 0 to 100\"}\n");
+			else if (write_setting("ir-level", v) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%d\n", v);
+		} else if (!strcmp(path, "/status-light") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%s\n", read_setting("status-light", 1, 1) ? "on" : "off");
+		} else if (!strcmp(path, "/status-light") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			int v = word_is(body, "on") ? 1 : word_is(body, "off") ? 0 : -1;
+
+			if (v < 0)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"on or off\"}\n");
+			else if (write_setting("status-light", v) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%s\n", v ? "on" : "off");
+		} else if (!strcmp(path, "/update") && !strcmp(method, "GET")) {
+			update_report(fd);
+		} else if (!strcmp(path, "/wifi") && !strcmp(method, "GET")) {
+			wifi_report(fd);
+		} else if (!strcmp(path, "/wifi") && !strcmp(method, "POST")) {
+			const char *status, *why = NULL;
+
+			if (!wifi_request || strlen(wifi_request) > 250 || access(wifi_status, R_OK) < 0) {
+				respond(fd, "503 Service Unavailable", "", "{\"error\": \"Wi-Fi is not looked after in this image\"}\n");
+			} else if (!body || got > WIFI_BODY_MAX) {
+				respond(fd, "400 Bad Request", "", "{\"error\": \"three lines of hexadecimal\"}\n");
+			} else {
+				status = take_wifi((char *)body, &why);
+				if (why)
+					respond(fd, status, "", "{\"error\": \"%s\"}\n", why);
+				else
+					respond(fd, status, "", "{\"wifi\": \"received\"}\n");
+			}
+			if (body)
+				memset(body, 0, got);
+		} else if (!strcmp(path, "/identify") && !strcmp(method, "POST")) {
+			if (ask_identify() < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not ask the light\"}\n");
+			else
+				respond(fd, "200 OK", "", "{\"identify\": true}\n");
+		} else if (!strcmp(path, "/info") && !strcmp(method, "GET")) {
+			char id[16], name[48], fw[32];
+
+			info_value("id", id, sizeof(id));
+			info_value("name", name, sizeof(name));
+			info_value("firmware", fw, sizeof(fw));
+			respond(fd, "200 OK", "",
+				"{\"id\": \"%s\", \"name\": \"%s\", \"model\": \"PB04JL\", \"firmware\": \"%s\", "
+				"\"rtsp_port\": %d, \"api\": %d}\n",
+				id, name, fw, rtsp_port, CONTROL_API);
+		} else if (!strcmp(path, "/speaker-volume") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%d\n", read_volume());
+		} else if (!strcmp(path, "/speaker-volume") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			int v = body ? atoi((char *)body) : -1;
+
+			if (!body || !isdigit(body[0]) || v < 0 || v > 100)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"a number from 0 to 100\"}\n");
+			else if (write_volume(v) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%d\n", v);
+		} else if (!strcmp(path, "/mic-volume") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%d\n", read_setting("mic-volume", 10, 12));
+		} else if (!strcmp(path, "/mic-volume") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			int v = body ? atoi((char *)body) : -1;
+
+			if (!body || !isdigit(body[0]) || v < 0 || v > 12) {
+				respond(fd, "400 Bad Request", "", "{\"error\": \"a number from 0 to 12\"}\n");
+			} else if (write_setting("mic-volume", v) < 0) {
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			} else {
+				apply_mic_volume(v);
+				respond(fd, "200 OK", "", "%d\n", v);
+			}
+		} else if (!strcmp(path, "/night-vision") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%s\n", night_names[read_setting("night-vision", 0, 2)]);
+		} else if (!strcmp(path, "/night-vision") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			int v = word_is(body, "auto") ? 0 : word_is(body, "day") ? 1 : word_is(body, "night") ? 2 : -1;
+
+			if (v < 0)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"auto, day or night\"}\n");
+			else if (write_setting("night-vision", v) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%s\n", night_names[v]);
+		} else if (!strcmp(path, "/stop") && !strcmp(method, "POST")) {
+			if (playing())
+				kill(-player, SIGTERM);
+			respond(fd, "200 OK", "", "{\"playing\": false}\n");
+		} else if (!strcmp(path, "/play") && !strcmp(method, "POST")) {
+			if (got < 44 || memcmp(body, "RIFF", 4) || memcmp(body + 8, "WAVE", 4))
+				respond(fd, "415 Unsupported Media Type", "", "{\"error\": \"send a WAV file\"}\n");
+			else if (playing())
+				respond(fd, "409 Conflict", "", "{\"error\": \"already playing\"}\n");
+			else if (start_playing(body, got, volume) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not start\"}\n");
+			else
+				respond(fd, "200 OK", "", "{\"playing\": true, \"bytes\": %ld}\n", got);
+		} else {
+			respond(fd, "404 Not Found", "", "{\"error\": \"no such thing here\"}\n");
+		}
+		free(body);
+	}
+}
+
+int main(int argc, char **argv)
+{
+	static const gid_t groups[] = { 3003, 1005 };	/* inet, audio */
+	struct sockaddr_in a;
+	int lfd, one = 1, port = argc > 1 ? atoi(argv[1]) : 8555;
+
+	cred_path = argc > 2 ? argv[2] : "/data/bench/rtsp.conf";
+	if (argc > 4)
+		speak_path = argv[4];
+	if (argc > 5)
+		settings_dir = argv[5];
+	if (argc > 6)
+		info_path = argv[6];
+	if (argc > 7 && atoi(argv[7]) > 0 && atoi(argv[7]) < 65536)
+		rtsp_port = atoi(argv[7]);
+	if (argc > 8 && strlen(argv[8]) < 200)
+		state_path = argv[8];
+	if (argc > 9 && strlen(argv[9]) < 200)
+		keyd_dir = argv[9];
+	if (argc > 11) {
+		update_file = argv[10];
+		update_status = argv[11];
+	}
+	if (argc > 13) {
+		wifi_request = argv[12];
+		wifi_status = argv[13];
+	}
+	crypto_box_keypair(box_pk, box_sk);
+	md5_self_test("speakd");
+	signal(SIGPIPE, SIG_IGN);
+	random_hex(secret, 16);
+	load_credentials();
+	lfd = socket(AF_INET, SOCK_STREAM, 0);
+	setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	memset(&a, 0, sizeof(a));
+	a.sin_family = AF_INET;
+	a.sin_port = htons(port);
+	if (bind(lfd, (struct sockaddr *)&a, sizeof(a)) < 0 || listen(lfd, 4) < 0) {
+		perror("speakd: listen");
+		return 1;
+	}
+	if (argc > 3)
+		give_up_root("speakd", atoi(argv[3]), groups, 2);
+	fprintf(stderr, "speakd: listening on port %d as user %d, password file %s (%s)\n", port,
+		(int)getuid(), cred_path, have_cred ? "read" : "missing or not usable: nobody is served");
+
+	for (;;) {
+		struct timeval wait = { 2, 0 };
+		fd_set fds;
+		int fd;
+
+		FD_ZERO(&fds);
+		FD_SET(lfd, &fds);
+		if (select(lfd + 1, &fds, NULL, NULL, &wait) <= 0) {
+			playing();	/* collect a player that has finished */
+			continue;
+		}
+		fd = accept(lfd, NULL, NULL);
+		if (fd < 0)
+			continue;
+		if (peer_is_local(fd))
+			serve(fd);
+		else
+			fprintf(stderr, "speakd: refused a client that is not on a local network\n");
+		close(fd);
+	}
+}

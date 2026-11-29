@@ -1,0 +1,493 @@
+# Network interfaces of the firmware
+
+This page describes what a converted camera offers on the network, as implemented in the firmware image `bench21` (control service API level 6):
+
+- the **control service**, a small HTTP service on TCP port 8555 (`native/speakd.c`);
+- the **announcement** by multicast DNS (`native/mdnsd.c`);
+- the **RTSP stream** on TCP port 8554 (`native/rtspserve.c`);
+- the **update file** and how an update travels (`tools/update_sign.py`, `tools/update_send.py`, `native/otad.c`);
+- **motion** and **Wi-Fi networks**, both part of the control service.
+
+Names like `bench20` are build numbers of the firmware image. They carry no other meaning.
+
+The Home Assistant integration that uses all of this is in a separate repository, `ha-cloud-cam-integration`.
+
+## Contents
+
+- [Common rules](#common-rules)
+- [Control service](#control-service)
+- [Claiming: giving the camera its login](#claiming-giving-the-camera-its-login)
+- [Settings kept on the camera](#settings-kept-on-the-camera)
+- [Announcement by multicast DNS](#announcement-by-multicast-dns)
+- [RTSP stream](#rtsp-stream)
+- [Firmware updates over the network](#firmware-updates-over-the-network)
+
+## Common rules
+
+These hold for the control service and for the stream.
+
+| Rule | Detail |
+|---|---|
+| One login | The camera has one user name and password. The stream and the control service share it |
+| Digest login | HTTP Digest, realm `cloudcam`. The password is never sent |
+| What the camera stores | One line, `<user>:<32 hexadecimal digits>`, in `/data/bench/rtsp.conf`. The digits are MD5 of `user:cloudcam:password`. The password itself is stored nowhere |
+| No login stored | Nobody is served. The camera is "unclaimed" and waits to be given a login (see [claiming](#claiming-giving-the-camera-its-login)) |
+| Local clients only | A client is served only if its address lies in the subnet of the interface its connection arrived on. No address is written into the firmware. A client behind a router is refused |
+| Not root | Each service opens its port and reads the login file as root, then becomes an unprivileged account (user ID 9999) before it reads a byte from a client |
+| Plain traffic | There is no TLS. The login is protected by Digest. Picture, sound and commands travel in the clear on the local network |
+| Login read once | The services read the login file at their start. After a change they have to be restarted (`/bench/restart.sh` does it) |
+
+## Control service
+
+HTTP/1.x on TCP port 8555. One request per connection.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Request headers | 4 kB at most, all within 10 s |
+| Body of `/play` and of the settings | 8 MB at most |
+| Body of `POST /update` | 12 MiB plus 4096 bytes at most |
+| Body of `POST /claim` | 1024 bytes at most |
+| Nonce lifetime | 300 s. A nonce from an earlier answer can be used for a later request within that time |
+| Login scope | The `uri` in the Digest login must be the path that is asked for. A login made for one path is not accepted for another |
+| `Expect: 100-continue` | Honoured. The service answers `100 Continue` only when the login is good |
+
+### Login
+
+Every request needs the Digest login, except `GET /claim` and `POST /claim`.
+
+A request without a good login gets `401 Unauthorized` with a `WWW-Authenticate: Digest realm="cloudcam", nonce="...", qop="auth"` header and the body `{"error": "log in"}`.
+
+### API levels
+
+`GET /info` reports the level as `api`.
+
+| Level | First image | Adds |
+|---|---|---|
+| 1 | `bench14` | `/info` |
+| 2 | `bench15` | `viewers` and `status_light` in `/status`; `/status-light`; `/identify` |
+| 3 | `bench19` | `/update` |
+| 4 | `bench20` | `ir_fixed` and `ir_level` in `/status`; `/ir-fixed`; `/ir-level` |
+| 5 | `bench21` | `/wifi` |
+| 6 | `bench21` | `/motion`; `/motion-sensitivity`; `motion` and `motion_sensitivity` in `/status` |
+
+The level is defined in one place, `native/api-level.h`, which the control service and the announcement both use.
+
+`/claim` came with `bench16` and did not change the level.
+
+### Requests
+
+`POST` is accepted wherever `PUT` is listed. Settings answer with the stored value as plain text and a line end. A value out of range gets `400` and changes nothing.
+
+| Request | Body | Answer (status 200 unless noted) | Effect |
+|---|---|---|---|
+| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench21", "rtsp_port": 8554, "api": 6}` | Which unit this is. `id` is the unit's hardware address as twelve hexadecimal digits |
+| `GET /status` | | `{"playing": false, "speaker_volume": 60, "mic_volume": 10, "night_vision": "auto", "viewers": 0, "status_light": true, "ir_fixed": false, "ir_level": 50, "motion": false, "motion_sensitivity": 66}` | `viewers`: how many clients are playing the stream. `motion`: see `/motion`; `null` while the detector is not running |
+| `POST /play` | A WAV file: 16-bit samples, one or two channels, any rate | `{"playing": true, "bytes": <n>}` | Plays it through the speaker. `409` while a sound is playing. `415` if the body is not a WAV file |
+| `POST /play?volume=40` | The same | The same | Plays at this volume (0 to 100) for this one sound |
+| `POST /stop` | | `{"playing": false}` | Stops what is playing |
+| `GET /speaker-volume` | | `60` | |
+| `PUT /speaker-volume` | `0` to `100` | The number | Used from the next sound on. 100 is the amplifier chip's 0 dB; each point less is 0.4 dB less; 0 is silence. Default 60 |
+| `GET /mic-volume` | | `10` | |
+| `PUT /mic-volume` | `0` to `12` | The number | 3 dB a step. Set on the video chip at once. Default 10 |
+| `GET /night-vision` | | `auto`, `day` or `night` | The choice, not the present state |
+| `PUT /night-vision` | `auto`, `day` or `night` | The word | Followed within a second, without restarting the stream |
+| `GET /ir-fixed` | | `on` or `off` | |
+| `PUT /ir-fixed` | `on` or `off` | The word | Off (default): the infrared LEDs are as bright as the night vision logic makes them. On: they are held at `/ir-level` whenever it is night |
+| `GET /ir-level` | | `50` | |
+| `PUT /ir-level` | `0` to `100` | The number | Per cent; 0 is off. Used while `/ir-fixed` is on. Followed within a second |
+| `GET /motion` | | `{"motion": true, "count": 7, "level": 40, "sensitivity": 66}` | A small answer meant for asking every second or two. `motion`: something moves in the picture; held for ten seconds after the last movement; `null` while the detector is not running. `count`: how often motion has started since the stream did. `level`: 0 to about 250, the highest of the last two seconds. See [motion](#motion) |
+| `GET /motion-sensitivity` | | `66` | |
+| `PUT /motion-sensitivity` | `0` to `100` | The number | 0 switches detection off, 33 is low, 66 medium, 100 high. Default 66. Followed within a second |
+| `GET /wifi` | | See [Wi-Fi networks](#wi-fi-networks) | The stored networks' names and how Wi-Fi is |
+| `POST /wifi` | A sealed request | `202` and `{"wifi": "received"}` | Stores or removes a network. See [Wi-Fi networks](#wi-fi-networks) |
+| `GET /status-light` | | `on` or `off` | |
+| `PUT /status-light` | `on` or `off` | The word | Off: the front light stays dark while the stream is in use. A fault still flashes |
+| `POST /identify` | | `{"identify": true}` | The front light flashes white for ten seconds |
+| `GET /update` | | See [updates](#firmware-updates-over-the-network) | How far an update is |
+| `POST /update` | A signed update file | `202` and `{"update": "received", "bytes": <n>}` | Hands the file to the updater. See [updates](#firmware-updates-over-the-network) |
+| `GET /claim`, `POST /claim` | | See [claiming](#claiming-giving-the-camera-its-login) | No login needed |
+| Anything else | | `404` and `{"error": "no such thing here"}` | |
+
+Error answers are JSON of the form `{"error": "<text>"}`.
+
+| Status | When |
+|---|---|
+| `400` | Malformed request, a body that stopped short, or a value out of range |
+| `401` | No login, a wrong login, a stale nonce, or a login made for another path |
+| `404` | Unknown path |
+| `409` | `/play` while a sound is playing; `/update` while an update is being installed; `/claim` on a camera that has a login |
+| `413` | Body larger than the limit |
+| `415` | `/play` with something that is not a WAV file |
+| `500` | The camera could not store or start something |
+| `503` | `/update` while the updater is not running; `/wifi` in an image without the Wi-Fi helper |
+| `507` | `/update`: the file could not be stored |
+
+`POST /update` with a body smaller than 1 MiB gets `400`: no image is that small.
+
+### Examples
+
+With curl, on the camera's own network. `<camera>` is the camera's address or `cloudcam-<last six>.local`.
+
+```
+curl --digest -u <user>:<password> http://<camera>:8555/status
+curl --digest -u <user>:<password> -X PUT --data night http://<camera>:8555/night-vision
+curl --digest -u <user>:<password> --data-binary @chime.wav http://<camera>:8555/play
+```
+
+`tools/announce.py` is a test client for all of these. It reads the login from a two-line credentials file and never prints the password.
+
+### Notes
+
+- `playing` goes back to `false` by itself when the sound ends. The service plays one sound at a time.
+- `night_vision` in `/status` is the choice. Whether the camera is in its night state right now is not reported.
+- A successful login also tells the camera that it can be reached. The firmware uses that when it decides whether a newly installed image works (see [updates](#firmware-updates-over-the-network)).
+- The default speaker volume of 60 comes from one listening test with the speaker hand-held on its contacts: 70 sounded a little distorted, 50 a little quiet.
+
+## Claiming: giving the camera its login
+
+A camera with no login stored is **unclaimed**. It takes a new login over the network, encrypted, for five minutes after a press of its button. Nobody has to type a password.
+
+### The button
+
+| Action | Effect |
+|---|---|
+| Held for 2 s | The front light starts flashing white: keep holding |
+| Held for 10 s | **Reset.** The login and the settings (speaker volume, microphone volume, night vision, status light, infrared settings) are forgotten. The camera is unclaimed and open to a claim for five minutes |
+| Pressed briefly, camera unclaimed | Open to a claim for five minutes from now |
+| Pressed briefly, camera claimed | Nothing |
+
+A reset does not touch the firmware, a stored Wi-Fi network, the SSH key, the SSH host key, or the two internal echo canceller switches.
+
+### `GET /claim`
+
+No login. Answer:
+
+```
+{"unclaimed": true, "window": false, "key": "<64 hexadecimal digits>"}
+```
+
+| Field | Meaning |
+|---|---|
+| `unclaimed` | The camera has no login |
+| `window` | The button was pressed in the last five minutes, so a claim is accepted now |
+| `key` | The camera's public key for the claim. Empty when the camera is claimed. The key pair is made new at every start of the service |
+
+### `POST /claim`
+
+No login. The body is three lines of hexadecimal:
+
+1. the sender's public key (32 bytes);
+2. a nonce (24 bytes);
+3. the text `<user name>` + line feed + `<password>`, encrypted to the camera's key with NaCl `crypto_box` (X25519, XSalsa20, Poly1305).
+
+| Rule | Value |
+|---|---|
+| User name | 1 to 32 characters of `a-z`, `0-9`, `-` and `_` |
+| Password | 8 to 128 printable ASCII characters |
+
+| Answer | When |
+|---|---|
+| `200` and `{"claimed": true}` | Accepted and handed on |
+| `400` | Not three lines of hexadecimal, could not be decrypted, or a name or password outside the rules |
+| `403` | The window is closed: press the button first |
+| `409` | The camera already has a login |
+| `413` | Body over 1024 bytes |
+| `429` | Ten failed attempts since the service started. It refuses until its next start |
+
+After a `200` the login is installed within about two seconds, and the stream and the control service restart with it. A client should then log in with the new login to confirm.
+
+### How it is kept safe
+
+- The control service runs unprivileged and cannot install a login. It computes the stored hash and hands `user:hash` to a second program, `keyd` (`native/keyd.c`), which runs as root.
+- `keyd` installs the login only if the camera is unclaimed, its own five-minute window is open, the request is a plain file owned by the control service's account, and its one line has exactly the allowed form. Anything else is deleted unread.
+- The encryption keeps the new login from somebody who only listens on the network. It does **not** protect against somebody who can alter traffic on the network during those five minutes. The button press is what limits that.
+- TweetNaCl does the cryptography on the camera. The Home Assistant integration uses PyNaCl.
+
+`tools/stream_password.py` is the other way to set a login: over SSH, for somebody who holds the camera's SSH key. `keyd` notices a login put there or removed by that route.
+
+## Settings kept on the camera
+
+Files in `/data/bench/settings`, owned by the control service's account. They outlast a restart. An update writes only a boot slot, so it does not touch them.
+
+| File | Values | Default | Set through |
+|---|---|---|---|
+| `speaker-volume` | 0 to 100 | 60 | `/speaker-volume` |
+| `mic-volume` | 0 to 12 | 10 | `/mic-volume` |
+| `night-vision` | 0 automatic, 1 day, 2 night | 0 | `/night-vision` |
+| `status-light` | 1 or 0 | 1 | `/status-light` |
+| `ir-fixed` | 1 or 0 | 0 | `/ir-fixed` |
+| `ir-level` | 0 to 100 | 50 | `/ir-level` |
+| `motion-sensitivity` | 0 to 100 | 66 | `/motion-sensitivity` |
+| `echo-cancel` | 0 switches echo cancelling off at the next restart | On | The file only |
+| `hold-back` | 1 keeps the talker's hold-back on even with echo cancelling | Off | The file only |
+
+## Motion
+
+Amazon's own motion detector is on the camera's system partition (the GStreamer element `motiondetect` with `libmotiondetect.so` and `/system/etc/motiondetect_config.json`). The firmware runs it; it did not have to be written.
+
+- The video chip has a second output, `/dev/video1`. On it the chip sends, for every frame, its encoder's analysis of the picture: 146,056 bytes in the same qbox framing as the video, stream type 2839. The detector judges by a map of one byte per macroblock (80 x 45 of them) at the start of that data. No picture is decoded, and the detector costs the camera a few per cent of its processor.
+- For every frame the detector puts out a 232-byte record (`MOTN`, 58 little-endian words). Word 9 is 1 while it says there is motion, word 49 is its running level (0 to about 250), word 13 the sensitivity, word 53 "scene unstable" (the first 60 frames), word 55 "exposure stable".
+- `gstrun` reads those records, holds motion for ten seconds after the detector's last, and writes a small state file every two seconds; the control service answers `/motion` from it. A file that has grown old means the detector is not running, and `motion` is `null`.
+- Motion is held off for five seconds after night vision changes between day and night.
+
+How the fields were found is in [writeup.md](writeup.md#motion). The detector also takes activity zones (a property `zones`, rectangles); the firmware does not use that yet.
+
+A client that polls every two seconds sees every movement, because of the ten-second hold. `count` is there for clients that ask less often.
+
+## Wi-Fi networks
+
+The camera keeps up to four Wi-Fi networks and joins whichever is in range; the one stored last is preferred. A network is added beside the others, never in place of them, so that a network can be changed without a cable and a typing mistake cannot cut the camera off.
+
+### `GET /wifi`
+
+```
+{"state": "completed", "current": 0, "address": "192.0.2.7", "signal": -58,
+ "networks": ["686f6d65"], "max": 4, "country": "NZ", "seq": 1, "result": "stored",
+ "key": "<64 hex>"}
+```
+
+| Field | Meaning |
+|---|---|
+| `state` | `off` while Wi-Fi is not running, otherwise what `wpa_supplicant` says: `scanning`, `associating`, `completed` (connected), ... |
+| `current` | Which stored network the camera is connected to (an index into `networks`), or `null` |
+| `address`, `signal` | The address on the Wi-Fi interface, and the received strength in dBm (`null` when not connected) |
+| `networks` | The stored names in hexadecimal, preferred first. Keys are never shown |
+| `max` | How many networks can be stored |
+| `seq`, `result` | How many requests have been handled since the start, and what became of the last: `stored`, `removed`, or the reason it was refused |
+| `key` | The camera's public key for `POST /wifi` (X25519, made at every start) |
+
+### `POST /wifi`
+
+The body is three lines of hexadecimal, exactly as for a claim: the sender's public key (32 bytes), a nonce (24 bytes), and the request sealed to the camera's key (NaCl `crypto_box`). The request, before sealing, is one of:
+
+```
+add
+<network name, hexadecimal>
+<WPA2 key, 64 hexadecimal digits>
+<country code, two capital letters>        (optional)
+```
+
+```
+remove
+<network name, hexadecimal>
+```
+
+- The WPA2 key is PBKDF2-HMAC-SHA1 of the password with the network name as salt, 4096 rounds, 32 bytes: what WPA2 itself derives. The sender works it out. **The password never reaches the camera.**
+- The request is sealed because HTTP Digest protects the login, not the body, and a network's key is worth protecting from anybody listening.
+- `202` means the request was handed to the Wi-Fi helper (`native/wifid.c`, root). Ask `GET /wifi` until `seq` changes and read `result`.
+- A network that is already stored moves to the front with its new key. A fifth network is refused.
+- Storing the first network starts Wi-Fi; removing the last one stops it.
+- WPA2 with a pre-shared key only.
+
+**State of testing:** all of the above was tested with stand-ins for the radio (47 checks). The test camera's antenna is not connected, so no network has been joined. See [writeup.md](writeup.md#what-is-not-done-not-tested-or-known-to-be-weak).
+
+## Announcement by multicast DNS
+
+`mdnsd` lets the network find the camera without anybody knowing its address. It answers multicast DNS (RFC 6762) and announces one service (DNS-SD, RFC 6763). No login is involved.
+
+### Records
+
+`<name>` is `cloudcam-` followed by the last six hexadecimal digits of the unit's hardware address.
+
+| Name | Type | Content | Lifetime |
+|---|---|---|---|
+| `<name>.local` | A | The camera's address on that network | 120 s |
+| `_cloudcam._tcp.local` | PTR | `<name>._cloudcam._tcp.local` | 4500 s |
+| `<name>._cloudcam._tcp.local` | SRV | Port 8555, host `<name>.local` | 120 s |
+| `<name>._cloudcam._tcp.local` | TXT | See below | 4500 s |
+| `_services._dns-sd._udp.local` | PTR | `_cloudcam._tcp.local` | 4500 s |
+
+Answers sent straight back to an ordinary resolver carry a lifetime of 10 s.
+
+### TXT entries
+
+| Entry | Value |
+|---|---|
+| `id` | The unit's hardware address, twelve hexadecimal digits. The same value as `id` in `/info` |
+| `model` | `PB04JL` |
+| `fw` | The firmware image's name, for example `bench20` |
+| `rtsp` | The stream's port, 8554 |
+| `api` | The control service's API level, the same number as `api` in `/info`. (Images before `bench21` announced `2` here whatever their real level: a bug.) |
+| `claimed` | `1`, or `0` while the camera has no login and waits to be given one |
+
+Nothing in the announcement is secret. The name and the ID come from the unit's hardware address, which every device on the network sees anyway.
+
+### Behaviour
+
+| Point | What it does |
+|---|---|
+| Interfaces | Every 3 s it looks at the network interfaces. It uses each one that is up, has a link, and has an IPv4 address that is not link-local |
+| Announcing | Three times, a second apart, when an address appears or changes, and again when `claimed` changes |
+| Answering | To the multicast group, or straight back to an asker whose source port is not 5353. At most ten answers a second |
+| Goodbye | On a clean stop it sends its records with a lifetime of 0 |
+| Packet size | It reads packets of up to 9000 bytes with any number of questions. Home Assistant asks for about 200 service types in one packet |
+| Not done | No probing for a name conflict, no IPv6 answers, no known-answer suppression |
+
+`tools/mdns_find.py` finds cameras from a PC.
+
+## RTSP stream
+
+```
+rtsp://<user>:<password>@<camera>:8554/
+```
+
+Tested with ffmpeg, ffprobe, and Home Assistant (Generic Camera and the project's own integration). go2rtc, VLC and Frigate speak the same protocol. They were not tested as separate clients.
+
+### Protocol
+
+| Point | How |
+|---|---|
+| Version | RTSP 1.0 |
+| Methods | `OPTIONS`, `DESCRIBE`, `SETUP`, `PLAY`, `TEARDOWN`, `GET_PARAMETER`. `SET_PARAMETER` is answered with 200 and ignored. `OPTIONS` needs no login |
+| Login | Digest, realm `cloudcam`. Six failed attempts close the connection |
+| Transport | RTP inside the RTSP connection only (TCP, "interleaved"). A `SETUP` that asks for UDP gets `461 Unsupported Transport`; ffmpeg then asks again for TCP by itself. One connection, no extra ports |
+| Session | `timeout=60` |
+| Clients | Up to six at once |
+| Before the first picture | `DESCRIBE` gets `503` with `Retry-After: 2` until the video chip has delivered its parameter sets |
+| Idle connections | A connection that is not playing is closed after 30 s |
+
+### Tracks
+
+| Track | Control | Payload type | Content |
+|---|---|---|---|
+| Video | `track1` | 96, `H264/90000` | H.264 Main profile, 1920x1080, up to 30 frames/s. `packetization-mode=1`. Parameter sets are in the description |
+| Sound | `track2` | 97, `opus/48000/2` | The video chip's own Opus stream: 16 kHz mono, three 20 ms frames per packet. Offered only while audio is arriving |
+| Talk-back | `track3` | 8 and 0, `PCMA/8000` and `PCMU/8000`, `a=sendonly` | Sound the client sends to the camera's speaker. Offered only when asked for |
+
+- Time stamps are the video chip's own. The chip's 90 kHz stamp goes into the video RTP header. The sound's stamp is scaled to the 48 kHz clock that the Opus RTP rules ask for.
+- Every five seconds the server sends an RTCP sender report per track, tying both to one wall clock. Players use that to keep sound and picture in step.
+- A client may set up the video alone. Sound starts for a client once its picture has started.
+- A new player gets nothing until the next key frame (every 30 frames, so one a second at the full rate), then SPS, PPS and that frame.
+- A client that cannot take a frame within two seconds is dropped. The chip is never held up.
+- If the chip sends nothing for 15 s the server exits and the start-up script restarts the whole pipeline. A restart takes a few seconds.
+- In a dark room without night vision the chip lowers its frame rate to about 9 to 13 frames/s. That is the chip's exposure control, not the server.
+
+### Talking back
+
+This is the ONVIF "backchannel" over RTSP.
+
+1. The client sends `Require: www.onvif.org/ver20/backchannel` in its `DESCRIBE`. Only then is `track3` in the description.
+2. The client does `SETUP` for `track3`, then `PLAY`.
+3. The client sends RTP packets with G.711 A-law or mu-law, 8 kHz, on that track's channel. The camera plays them.
+
+| Rule | Detail |
+|---|---|
+| One talker | One at a time. Packets from anybody else are ignored while one is talking |
+| End of talk | Two seconds without a packet, or the client leaving |
+| Echo | With the echo canceller running (the default), the talker hears the camera's side while talking, with his own voice reduced |
+| Hold-back | When the echo canceller is not running, the talker is not sent the microphone's sound while he talks and for half a second after. Everybody else hears everything |
+
+`tools/rtsp_check.py` is the test client for the stream, the sound and talk-back.
+
+### Stream state for other programs
+
+The server writes `clients=<n>` and `video=<0|1>` to `/tmp/state/stream` at every change and every two seconds. The front light, the control service (`viewers`) and the update check read it. A file older than six seconds counts as "the stream program is not running".
+
+## Firmware updates over the network
+
+A new firmware image can be installed without a cable. The login alone installs nothing: the update must also be **signed** with the owner's update key.
+
+### The update file (`.ccupdate`)
+
+| Bytes | Content |
+|---|---|
+| 0 to 15 | The text `CLOUDCAM-UPDATE1` |
+| 16 to 79 | Ed25519 signature of the 256 bytes that follow |
+| 80 to 335 | The manifest: text lines, padded with zero bytes |
+| 336 onward | The boot image, exactly as `tools/make_bootimg.py` wrote it |
+
+Manifest lines:
+
+```
+name=<the image's name, as in its header>
+size=<bytes of the image>
+sha512=<of the image, hexadecimal>
+```
+
+### Keys
+
+| Key | Where |
+|---|---|
+| Private update key | Made once with `tools/update_sign.py keygen`. Kept outside the repository. Never printed. Without it there are no more updates over the network |
+| Public update key | Compiled into the updater (`native/update-key.h`, written by `tools/update_sign.py header`) |
+
+The update key is separate from the bootloader's signing key.
+
+### Making and sending one
+
+```
+python tools/update_sign.py sign <private key file> <boot image> <output.ccupdate>
+python tools/update_send.py <credentials file> <camera> send <output.ccupdate> --follow
+```
+
+`update_sign.py sign` refuses any image that the camera's bootloader would not start. It applies the bootloader's checks: Android boot header, a name starting with `bench`, 4 kB pages, the expected kernel address, no second stage, 1 to 12 MiB, exactly as long as the header says, the SHA-1 of kernel and ramdisk as in the header, and a kernel command line that does not name the NOR chip's partitions.
+
+### The flow, for a client
+
+1. `GET /update` with the login. Remember `seq`.
+2. `POST /update` with the update file as the body, with the login already in the request, so that the file travels once. The nonce from step 1 is good for five minutes. `202` means received, not installed.
+3. `GET /update` until `seq` has changed. Only then does `state` speak of this file. `refused` or `failed`: it is over, and `detail` says why. `restarting`: the camera goes away.
+4. When the camera answers again, `last_result` is `trial`, then `installed` (and `GET /info` shows the new firmware), or `not-running` if the camera went back to the image before.
+
+Asking is itself part of the trial: the camera confirms a new image only once a login has been accepted by it.
+
+### `GET /update`
+
+```
+{"state": "idle", "detail": "", "name": "", "seq": 0,
+ "last_name": "bench19", "last_slot": "b", "last_result": "installed"}
+```
+
+| Field | Meaning |
+|---|---|
+| `state` | `idle`, `checking`, `writing`, `restarting`, `refused` or `failed` |
+| `detail` | Why, for `refused` and `failed` |
+| `name` | The update in hand |
+| `seq` | How many update files the updater has taken up since it started |
+| `last_name`, `last_slot` | The last update that was installed, and the slot it went to |
+| `last_result` | `trial` (started, not yet confirmed), `installed`, or `not-running` (the camera went back to the image before it) |
+
+### What the camera does with an update file
+
+The control service only stores the file in RAM (`/tmp/update`) for the updater. It never looks into it. The updater, `otad`, runs as root and does the following, stopping at the first thing that is not right:
+
+| Step | What |
+|---|---|
+| 1 | Takes the file only if it is a plain file owned by the control service's account and of a sane size. Reads all of it into its own memory and deletes the file |
+| 2 | Checks the Ed25519 signature over the manifest. Then checks that the image is as long as the manifest says and has its SHA-512 |
+| 3 | Checks that the image is one the bootloader will start (the same list as the signing tool, without the SHA-1, which the bootloader checks at every start) |
+| 4 | Asks which slot is running. Refuses unless that slot is marked successful |
+| 5 | Marks the other slot as holding nothing startable ("parked") |
+| 6 | Writes the image to the other slot's partition, has the kernel drop its cached copy, reads the partition back and compares every byte |
+| 7 | Marks the other slot as preferred and on trial for three starts. Notes what was installed |
+| 8 | Restarts the camera, and takes up nothing more |
+
+After the restart the bootloader starts the new image on trial. The image is confirmed when the camera has worked for twenty seconds: picture arriving from the video chip, a network address, and a login accepted by the control service since this start. If that does not happen within 300 s the camera restarts, which costs the trial one of its three starts. When they are used up, the bootloader goes back to the image that was running before.
+
+The updater opens `boot_a` or `boot_b` and nothing else. The running slot, the bootloader slots, the NOR chip and every other partition are out of its reach by construction.
+
+### Measured
+
+| Event | Time |
+|---|---|
+| Sending 10 MB on a local network | 1 s |
+| Checking | 7 s |
+| Writing the slot and reading it back | 5 s |
+| New image installed and confirmed | 84 to 85 s after sending |
+| An update that fails its trial on purpose: camera back on the old image, untouched | About 17 minutes after sending |
+
+### Refusals seen in testing
+
+| Sent | Result |
+|---|---|
+| An update with a wrong login | `401` before anything is stored |
+| An update signed with another key | `refused (the signature is not the owner's)` |
+| An update with one bit of the image changed | `refused (the image does not have its manifest's SHA-512)` |
+
+### Known limits
+
+- There is no protection against installing an older signed image.
+- The Home Assistant integration has the client side: an update file is uploaded in the integration's options and installed from a Firmware update entity. `tools/update_send.py` remains the reference implementation and the command-line route.
+- A new image in which Linux starts but none of our programs do cannot restart itself. The way out is the power plug: each power cycle costs the trial a start, and after the last one the old image is back. See [writeup.md](writeup.md#the-two-slot-bootloader).

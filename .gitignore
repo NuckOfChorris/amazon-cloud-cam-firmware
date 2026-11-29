@@ -1,0 +1,28 @@
+# Nothing of the camera's own goes in here: no dumps, no firmware images, no
+# update files, no binaries. They hold the unit's identity and Amazon's
+# firmware, which is not ours to publish.
+dumps/
+vendor/
+*.img
+*.bin
+*.fit
+*.rom
+*.ccupdate
+*.qbox
+
+# Keys. The update key's public half is compiled into the updater; make your
+# own (tools/update_sign.py keygen, then "header") and keep both halves out
+# of any repository you publish.
+native/update-key.h
+*.pem
+*.key
+*.crt
+authorized_keys
+
+# Anything scratch
+*.log
+*.raw
+*.pcapng
+__pycache__/
+venv/
+.venv/

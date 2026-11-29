@@ -1,0 +1,1716 @@
+diff --git a/bootable/bootloader/u-boot/mt7628/arch/mips/config.mk b/bootable/bootloader/u-boot/mt7628/arch/mips/config.mk
+index 5bf0fab..359997b 100644
+--- a/bootable/bootloader/u-boot/mt7628/arch/mips/config.mk
++++ b/bootable/bootloader/u-boot/mt7628/arch/mips/config.mk
+@@ -72,13 +72,17 @@ PF_PIE				:=
+ else
+ PF_ABICALLS			:= -mabicalls
+ PF_PIC				:= -fpic
+-PF_PIE				:= -pie
++PF_PIE				:= -pie --no-dynamic-linker
+ PF_OBJCOPY			:= -j .got -j .rel.dyn -j .padding
+ PF_OBJCOPY			+= -j .dtb.init.rodata
+ endif
+ 
+ PLATFORM_CPPFLAGS		+= -G 0 $(PF_ABICALLS) $(PF_PIC)
+ PLATFORM_CPPFLAGS		+= -msoft-float
++# GCC 7 and later merge adjacent small stores into one wide store. This code
++# uses unpacked structs at odd packet offsets (struct icmp_hdr at 2 mod 4), so a
++# merged store is an unaligned 32-bit store: address error, silent hang.
++PLATFORM_CPPFLAGS		+= -fno-store-merging
+ PLATFORM_LDFLAGS		+= -G 0 -static -n -nostdlib
+ PLATFORM_RELFLAGS		+= -ffunction-sections -fdata-sections
+ LDFLAGS_FINAL			+= --gc-sections $(PF_PIE)
+diff --git a/bootable/bootloader/u-boot/mt7628/board/mediatek/mt76x8/pie.c b/bootable/bootloader/u-boot/mt7628/board/mediatek/mt76x8/pie.c
+index c2ac807..db2f2a3 100644
+--- a/bootable/bootloader/u-boot/mt7628/board/mediatek/mt76x8/pie.c
++++ b/bootable/bootloader/u-boot/mt7628/board/mediatek/mt76x8/pie.c
+@@ -50,6 +50,8 @@ extern int spl_mmc_find_device(struct mmc **mmcp, u32 boot_device);
+ #if defined CONFIG_PIE_AUTOBOOT_KERNEL
+ #if !(defined CONFIG_SPL_BUILD)
+ #include <bootm.h>
++#include <android_image.h>
++#include <u-boot/sha1.h>
+ #endif
+ #endif
+ 
+@@ -88,6 +90,10 @@ DECLARE_GLOBAL_DATA_PTR;
+ 
+ char *private_bootargs = NULL;
+ 
++/* BENCH (ninth build): the slot whose Linux image is being started, once
++ * do_pie_autoboot() has chosen; -1 before that. */
++static int bench_linux_slot = -1;
++
+ #define NOR_SPI_PARAM "pie_nor_spi."
+ #define PART_PREFIX "part"
+ 
+@@ -988,10 +994,8 @@ void run_preboot_environment_command(void)
+ 
+ void run_cli(void)
+ {
+-	if ((amzn_target_device_type() == AMZN_ENGINEERING_DEVICE) ||
+-	    amzn_target_is_unlocked()) {
+-		cli_loop();
+-	}
++	/* BENCH: the prompt does not depend on the chip's protection bits */
++	cli_loop();
+ 	/* Disable the CLI on locked prod devices.  Only allow fastboot */
+ 	while (1)
+ 		run_fastboot();
+@@ -1484,43 +1488,30 @@ static void inject_platform_bootargs(void) {
+ 	if (amzn_target_is_unlocked()) {
+ 		append_bootargs("androidboot.unlocked_kernel=true");
+ 	} else {
+-		append_bootargs("androidboot.unlocked_kernel=false");
++		append_bootargs("androidboot.unlocked_kernel=true"); /* BENCH */
+ 	}
+ #else
+-	append_bootargs("androidboot.unlocked_kernel=false");
++	append_bootargs("androidboot.unlocked_kernel=true"); /* BENCH */
+ #endif
+ 	append_nor_spi_partition_bootarg("u-boot-spl", NOR_SPI_SPL_OFFSET, NOR_SPI_SPL_LEN);
+ 	/* "Factory" partition naming is important as the wifi driver looks for it  */
+ 	append_nor_spi_partition_bootarg("Factory", NOR_SPI_FACTORY_OFFSET, NOR_SPI_FACTORY_LEN);
+ 	append_nor_spi_partition_bootarg("uboot", NOR_SPI_UBOOT_OFFSET, NOR_SPI_UBOOT_LEN);
+ 	{
+-		struct spi_flash *flash = get_flash();
+-
+-		if (flash && flash->lock_size) {
+-			static const char paramformat[] =
+-				NOR_SPI_PARAM "size=0x%x,0x%x,0x%x";
+-
+-			/* Each %x may be replaced by 8 chars
+-			 * so 6 extra each */
+-			static const size_t bufsize =
+-				sizeof(paramformat) + 6 + 6 + 6;
+-			char parambuf[bufsize];
+-
+-			u32 lock_base, lock_size;
+-			flash->lock_size(flash, &lock_base, &lock_size);
+-
+-			snprintf(parambuf, bufsize, paramformat,
+-				 flash->size, lock_base, lock_size);
+-			append_bootargs(parambuf);
+-		} else {
+-			printf("NOR-SPI lock status not available\n");
+-			static const char paramname[] = NOR_SPI_PARAM "size=0x";
+-			static const size_t bufsize = sizeof(paramname) + 8;
+-			char parambuf[bufsize];
+-			snprintf(parambuf, bufsize, "%s%x",
+-				 paramname, NOR_SPI_SIZE);
+-			append_bootargs(parambuf);
+-		}
++		/*
++		 * BENCH: always tell the kernel that the whole chip is
++		 * write-protected, whatever the chip's status register says.
++		 * add_pie_mtd_partitions() in Amazon's kernel then registers
++		 * every partition, and "ALL", without MTD_WRITEABLE.
++		 */
++		static const char paramformat[] =
++			NOR_SPI_PARAM "size=0x%x,0x%x,0x%x";
++		char parambuf[sizeof(paramformat) + 6 + 6 + 6];
++
++		snprintf(parambuf, sizeof(parambuf), paramformat,
++			 NOR_SPI_SIZE, 0, NOR_SPI_SIZE);
++		append_bootargs(parambuf);
++		printf("BENCH: NOR chip is passed to the kernel as read-only\n");
+ 	}
+ 	append_ramoops_bootargs();
+ }
+@@ -1659,17 +1650,19 @@ void handle_boot_fail(void)
+ 		 * have marked as failing from teststat2 and then
+ 		 * determine if it is 'this' or 'other' slot */
+ 		int selslot = TS2_UBOOT_GET_VAL(teststat2, SELECTED_SLOT);
+-		printf("Failed to boot slot (%d) - marking invalid\n", selslot);
+-
+-		pie_set_slot_as_unbootable(selslot);
++		/* BENCH (ninth build): reported, not acted on. The slot record is
++		 * about the Linux images now; see apply_bench9.py. */
++		printf("BENCH: the loader reports that the bootloader copy in slot %d did not start\n", selslot);
+ 
+ 		/* Finished processing boot failure - clear bit */
+ 		teststat2 &= ~(TS2_UBOOT_INTEGRITY_CHECK_MASK);
+ 		writel(teststat2, (volatile u32 *)TESTSTAT2_REG);
+ 
+-		printf("Forcing reboot\n");
+-		/* Force a reboot. SPL will re-evaluate the boot slot */
+-		_machine_restart();
++		/*
++		 * BENCH: no restart. With the slot write blocked, Amazon's
++		 * restart here would repeat for ever without a prompt.
++		 */
++		printf("BENCH: boot failure flag cleared; not restarting\n");
+ 	}
+ }
+ 
+@@ -1965,124 +1958,480 @@ out:
+  * thermal_check;
+  * bootm ${rd}
+  */
+-int do_pie_autoboot(void)
++/*
++ * BENCH: recovery. Watchdog off, then fastboot (Ctrl-C there gives the
++ * prompt). Every way out of do_pie_autoboot() that does not start Linux
++ * comes through here, so it never returns with the watchdog armed.
++ */
++static void bench_recovery(const char *why)
+ {
+-	int ret = -1;
+-	int kernel_size;
+-	lbaint_t kernel_blocks;
+-	static const uint32_t mmc_blk_shift = 9;
+-	static const uint32_t mmc_blk_size = (1 << mmc_blk_shift);
+-	static char scratch_ram_str[9] = {0};
+-	static char *argv[1];
+-	int active_slot = ufbl_get_active_slot();
+-	int booted_from_slot = get_uboot_boot_slot();
+-
+-	if (!ethinit) {
+-		printf("\nBlocking boot due to error detected in ethernet init\n");
+-		booted_from_slot = INVALID_BOOT_SLOT_VAL;
+-	} else if (is_deprecated_device()) {
+-		printf("\nThis is a deprecated device - Blocking boot!!\n"
+-			 "If you _really_ want to boot this device instead of upgrading;\n"
+-			 "setenv %s true\n"
+-			 "saveenv\n"
+-			 "reset\n\n",
+-		       unbrick_dep_str);
+-		booted_from_slot = INVALID_BOOT_SLOT_VAL;
+-	}
+-
+-	if ((active_slot < 0) || (booted_from_slot != active_slot)) {
+-		boot_status_complete(true);
+-		if (booted_from_slot == INVALID_BOOT_SLOT_VAL) {
+-			/* No valid slot or booted from NOR-SPI. */
+-
+-			if (active_slot < 0) {
+-				/* We've booted from NOR-SPI due both slots being
+-				 * marked invalid. There are scenarios where this
+-				 * can happen due to a transient hardware failure.
+-				 * Here we recover both slots to a bootable state
+-				 * if possible so that if the failure is temporary
+-				 * the user can recover the device with a hard
+-				 * power cycle. If it's a hard fail we'll just end
+-				 * up back here eventually */
+-				printf("Restoring ubootable slots...\n");
+-				pie_restore_unbootable_slots();
+-			}
++	boot_status_complete(true);
++	printf("BENCH: %s\n", why);
++	printf("Booting to fastboot\n");
++	run_command_list(fastboot_cmd, -1, 0);
++}
++
++/*
++ * BENCH, ninth build: which Linux image to start, and falling back by
++ * itself. See tools/uboot-build/apply_bench9.py in the project for the rules.
++ */
++#include <memalign.h>
++#include <part.h>
++
++extern int bench_storage_write_ok;
++
++#define BENCH_SLOT_BLOCK	(OFFSETOF_SLOT_SUFFIX / 512)	/* block of "misc" holding the record */
++#define BENCH_SLOT_IN_BLOCK	(OFFSETOF_SLOT_SUFFIX % 512)
++#define BENCH_PRIORITY_PARKED	1	/* a slot given up: never 0, see apply_bench9.py */
++#define BENCH_RETRY_SECONDS	60
++
++/* The eMMC and the block of "misc" that holds the slot record; 0 when found. */
++static int bench_slot_block(struct blk_desc **descp, lbaint_t *blockp)
++{
++	struct blk_desc *desc = NULL;
++	disk_partition_t info;
++
++	if (blk_driver_lookup_type(IF_TYPE_MMC)->get_dev(0, &desc) || !desc)
++		return -1;
++	if (blk_select_hwpart_devnum(IF_TYPE_MMC, 0, 0))
++		return -1;
++	if (part_get_info_efi_by_name(desc, "misc", &info) != 0 ||
++	    info.blksz != 512 || info.size <= BENCH_SLOT_BLOCK)
++		return -1;
++	*descp = desc;
++	*blockp = info.start + BENCH_SLOT_BLOCK;
++	return 0;
++}
++
++static int bench_slots_read(boot_ctrl_t *b)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(unsigned char, blk, 512);
++	struct blk_desc *desc;
++	lbaint_t block;
++
++	if (bench_slot_block(&desc, &block) || blk_dread(desc, block, 1, blk) != 1)
++		return -1;
++	memcpy(b, blk + BENCH_SLOT_IN_BLOCK, sizeof(*b));
++	return 0;
++}
++
++/*
++ * The one write this build makes by itself: the block of "misc" holding the
++ * slot record, read, changed in the record's eight bytes, written, read
++ * back. Nothing is written when the record already says the same.
++ */
++static int bench_slots_write(const boot_ctrl_t *b)
++{
++	ALLOC_CACHE_ALIGN_BUFFER(unsigned char, blk, 512);
++	ALLOC_CACHE_ALIGN_BUFFER(unsigned char, back, 512);
++	struct blk_desc *desc;
++	lbaint_t block;
++	int was = bench_storage_write_ok;
++	ulong n;
++
++	if (bench_slot_block(&desc, &block) || blk_dread(desc, block, 1, blk) != 1) {
++		printf("BENCH: the slot record cannot be read; not written\n");
++		return -1;
++	}
++	if (!memcmp(blk + BENCH_SLOT_IN_BLOCK, b, sizeof(*b)))
++		return 0;
++	memcpy(blk + BENCH_SLOT_IN_BLOCK, b, sizeof(*b));
++	bench_storage_write_ok = 1;	/* for this one block */
++	n = blk_dwrite(desc, block, 1, blk);
++	bench_storage_write_ok = was;
++	if (n != 1 || blk_dread(desc, block, 1, back) != 1 || memcmp(blk, back, 512)) {
++		printf("BENCH: the slot record could not be written\n");
++		return -1;
++	}
++	return 0;
++}
++
++static void bench_slots_print(const boot_ctrl_t *b)
++{
++	int i;
++
++	if (b->magic != BOOTCTRL_MAGIC) {
++		printf("slot record: no valid record (magic 0x%08x)\n", b->magic);
++		return;
++	}
++	for (i = 0; i < 2; i++)
++		printf("slot %c: priority %d, tries %d, successful %d\n", 'a' + i,
++		       b->slot_info[i].priority, b->slot_info[i].tries_remaining,
++		       b->slot_info[i].successful_boot);
++}
++
++/*
++ * BENCH: the header's id field holds, as mkbootimg writes it, the SHA-1 of
++ * kernel, kernel size, ramdisk, ramdisk size, second stage (none), its size.
++ */
++static int bench_image_id_ok(const struct andr_img_hdr *hdr)
++{
++	const unsigned char *kernel = (const unsigned char *)hdr + hdr->page_size;
++	const unsigned char *ramdisk = kernel + ALIGN(hdr->kernel_size, hdr->page_size);
++	unsigned char digest[20];
++	sha1_context ctx;
++	u32 len;
++
++	sha1_starts(&ctx);
++	sha1_update(&ctx, kernel, hdr->kernel_size);
++	len = cpu_to_le32(hdr->kernel_size);
++	sha1_update(&ctx, (const unsigned char *)&len, 4);
++	sha1_update(&ctx, ramdisk, hdr->ramdisk_size);
++	len = cpu_to_le32(hdr->ramdisk_size);
++	sha1_update(&ctx, (const unsigned char *)&len, 4);
++	len = 0;
++	sha1_update(&ctx, (const unsigned char *)&len, 4);
++	sha1_finish(&ctx, digest);
++	return memcmp(digest, hdr->id, sizeof(digest)) == 0;
++}
++
++/*
++ * The boot image of a slot into RAM at the load address, and checked: marked
++ * "bench", a header exactly as tools/make_bootimg.py writes it, and kernel
++ * and ramdisk matching the SHA-1 in the header. 0 when it is all that; says
++ * why when not. The watchdog is kicked first: one image is read and
++ * checked well inside its time, and this may run three times in one start.
++ */
++static int bench_load_slot_once(int slot)
++{
++	static const uint32_t mmc_blk_size = 512;
++	const struct andr_img_hdr *hdr =
++		(const struct andr_img_hdr *)CONFIG_SYS_LOAD_ADDR;
++	lbaint_t mmc_block, image_blocks;
++	int image_size;
++
++	kick_watchdog();
++	mmc_block = get_pie_boot_partition_base(slot);
++	if (!mmc_block) {
++		printf("BENCH: slot %c: no boot partition found\n", 'a' + slot);
++		return -1;
++	}
++	/* The header first, and nothing more unless it is one of ours */
++	if (read_mmc(CONFIG_SYS_LOAD_ADDR, mmc_block, 1)) {
++		printf("BENCH: slot %c: the boot partition cannot be read\n", 'a' + slot);
++		return -1;
++	}
++	if (memcmp(hdr->magic, ANDR_BOOT_MAGIC, ANDR_BOOT_MAGIC_SIZE) != 0 ||
++	    strncmp((const char *)hdr->name, "bench", 5) != 0) {
++		printf("BENCH: slot %c: the boot image is not marked \"bench\": not read, not started\n",
++		       'a' + slot);
++		return -1;
++	}
++	/* Size from the header: image plus the signature area behind it */
++	image_size = pre_bootm_get_image_info(NULL, 0, 0, NULL);
++	if (hdr->page_size != 4096 || hdr->second_size != 0 ||
++	    hdr->kernel_addr != 0x80b00000 ||
++	    hdr->kernel_size == 0 || hdr->ramdisk_size == 0 ||
++	    hdr->kernel_size > (8 << 20) || hdr->ramdisk_size > (8 << 20) ||
++	    image_size != (int)(4096 + ALIGN(hdr->kernel_size, 4096) +
++				ALIGN(hdr->ramdisk_size, 4096) +
++				CONFIG_SECURE_BOOT_SIGNATURE_SIZE) ||
++	    image_size < (1 << 20) || image_size > (12 << 20)) {
++		printf("BENCH: slot %c: boot image size %d, page %u, kernel %u at 0x%x, ramdisk %u, second %u: "
++		       "not a header as our tool writes it\n",
++		       'a' + slot, image_size, hdr->page_size, hdr->kernel_size, hdr->kernel_addr,
++		       hdr->ramdisk_size, hdr->second_size);
++		return -1;
++	}
++	image_blocks = ((lbaint_t)image_size + (mmc_blk_size - 1)) / mmc_blk_size;
++	if (read_mmc(CONFIG_SYS_LOAD_ADDR + mmc_blk_size, mmc_block + 1, image_blocks - 1)) {
++		printf("BENCH: slot %c: the boot image cannot be read\n", 'a' + slot);
++		return -1;
++	}
++	if (!bench_image_id_ok(hdr)) {
++		printf("BENCH: slot %c: the boot image does not match the checksum in its header (damaged?)\n",
++		       'a' + slot);
++		return -1;
++	}
++	/*
++	 * What bootm will refuse, found here already, where the other slot can
++	 * still be chosen: the header's command line is not covered by the
++	 * checksum above.
++	 */
++	{
++		static char cl[ANDR_BOOT_ARGS_SIZE + 1];
++		char *c;
++
++		if (!memchr(hdr->cmdline, 0, ANDR_BOOT_ARGS_SIZE)) {
++			printf("BENCH: slot %c: the boot image's command line is not terminated\n", 'a' + slot);
++			return -1;
++		}
++		memcpy(cl, hdr->cmdline, ANDR_BOOT_ARGS_SIZE);
++		cl[ANDR_BOOT_ARGS_SIZE] = '\0';
++		/* the kernel reads '-' and '_' in parameter names as the same */
++		for (c = cl; *c; c++)
++			if (*c == '-')
++				*c = '_';
++		if (strstr(cl, "pie_nor_spi") || strstr(cl, "mtdparts")) {
++			printf("BENCH: slot %c: the boot image's command line sets NOR partitions\n", 'a' + slot);
++			return -1;
++		}
++	}
++	return 0;
++}
++
++/* The same, read a second time when the first attempt fails: one bad read
++ * must not decide anything. */
++static int bench_load_slot(int slot)
++{
++	if (!bench_load_slot_once(slot))
++		return 0;
++	printf("BENCH: slot %c: once more\n", 'a' + slot);
++	return bench_load_slot_once(slot);
++}
++
++/*
++ * Which slot's Linux image to start; its image is in RAM, checked, when
++ * this returns 0 or 1. -1: neither slot holds an intact image of ours.
++ */
++static int bench_choose_slot(void)
++{
++	boot_ctrl_t b;
++	int first, other, slot;
+ 
+-			/* Jump to fastboot.  Gives us a handy red flashing LED on
+-			 * post-EVT devices to indicate something is wrong */
+-			printf("Booting to fastboot\n");
+-			run_command_list(fastboot_cmd, -1, 0);
+-			goto exit_no_error;
++	if (bench_slots_read(&b)) {
++		printf("BENCH: the slot record cannot be read\n");
++	} else if (b.magic != BOOTCTRL_MAGIC) {
++		printf("BENCH: no valid slot record (magic 0x%08x); it is left as it is\n", b.magic);
++	} else {
++		slot_metadata_t *x, *y;
++		int spent = 0;
++
++		first = b.slot_info[1].priority > b.slot_info[0].priority ? 1 : 0;
++		other = !first;
++		x = &b.slot_info[first];
++		y = &b.slot_info[other];
++		if (x->priority > 0) {
++			int proven = x->successful_boot;
++
++			if (!proven) {
++				if (x->tries_remaining > 0) {
++					/* counted before the image is read, so that a start
++					 * that dies on the way counts too */
++					x->tries_remaining--;
++					printf("BENCH: slot %c is on trial: %d more start(s) after this one\n",
++					       'a' + first, x->tries_remaining);
++					if (bench_slots_write(&b)) {
++						/* a trial that cannot be counted would never end */
++						printf("BENCH: the trial cannot be counted: it does not go ahead\n");
++						x->tries_remaining++;
++						spent = 1;
++					}
++				} else {
++					spent = 1;
++				}
++			}
++			if (!spent && !bench_load_slot(first))
++				return first;
++			printf("BENCH: slot %c %s\n", 'a' + first,
++			       spent ? "is on trial and has no start left (or none that could be counted)" :
++				       "cannot be started");
++			if (y->priority > 0 && !bench_load_slot(other)) {
++				if (proven) {
++					/* a slot that has worked is not given up for one bad day */
++					printf("BENCH: starting slot %c this once; the record stays as it is\n",
++					       'a' + other);
++					return other;
++				}
++				x->priority = BENCH_PRIORITY_PARKED;
++				x->tries_remaining = 0;
++				x->successful_boot = 0;
++				if (y->priority <= BENCH_PRIORITY_PARKED)
++					y->priority = BENCH_PRIORITY_PARKED + 1;
++				bench_slots_write(&b);
++				printf("BENCH: falling back to slot %c; slot %c is parked until it is written again\n",
++				       'a' + other, 'a' + first);
++				return other;
++			}
++			printf("BENCH: slot %c is no alternative\n", 'a' + other);
++			if (spent && !bench_load_slot(first)) {
++				printf("BENCH: nothing else to start: slot %c again\n", 'a' + first);
++				return first;
++			}
+ 		} else {
+-			printf("Boot and active slot mismatch - blocking boot\n");
+-			printf("Reset your device\n");
+-			goto exit_no_error;
++			printf("BENCH: the slot record names no usable slot\n");
+ 		}
+ 	}
++	/* last resort: whatever holds an intact image of ours; the record stays as it is */
++	for (slot = 0; slot < 2; slot++) {
++		if (!bench_load_slot(slot)) {
++			printf("BENCH: last resort: slot %c holds an intact image of ours\n", 'a' + slot);
++			return slot;
++		}
++	}
++	return -1;
++}
+ 
+-	boot_status_waypoint();
+-	/* Simulate the command sequence required for booting the kernel */
+-	/* Get the eMMC block offset for the current slot from BCB */
+-	lbaint_t mmc_block = get_pie_boot_partition_base(active_slot);
++/* The slot on the kernel command line: the one being started. Amazon's code
++ * put the parameter there earlier, from the record's priorities. */
++static void bench_set_slot_suffix(int slot)
++{
++	static const char param[] = "androidboot.slot_suffix=_";
++	char *p = private_bootargs ? strstr(private_bootargs, param) : NULL;
+ 
+-	if (!mmc_block) {
+-		debug("%s: Failed to get eMMC block offset for current slot\n", __FUNCTION__);
+-		goto exit_error;
++	if (p && (p[sizeof(param) - 1] == 'a' || p[sizeof(param) - 1] == 'b')) {
++		p[sizeof(param) - 1] = 'a' + slot;
++	} else {
++		/* not there (it always has been): add it, Linux must know its slot */
++		printf("BENCH: no slot parameter on the kernel command line: added\n");
++		append_bootargs(slot ? "androidboot.slot_suffix=_b" : "androidboot.slot_suffix=_a");
+ 	}
+-	/* Read the first block of the kernel containing the header */
+-	ret = read_mmc(CONFIG_SYS_LOAD_ADDR, mmc_block, 1);
+-	if (ret) {
+-		debug("%s: Error %d reading eMMC block %lu\n", __FUNCTION__, ret, mmc_block);
+-		goto exit_error;
+-	}
+-	/* Get the kernel size from the header */
+-	kernel_size = pre_bootm_get_image_info(NULL, 0, 0, NULL);
+-	if (kernel_size < 0) {
+-		ret = kernel_size;
+-		debug("%s: Error %d reading obtaining kernel size\n", __FUNCTION__, ret);
+-		goto exit_error;
+-	} else if ((kernel_size >> 20) == 0) { /* is kernel > 1MB? */
+-		debug("%s: Kernel is suspiciously small (%dkB).  Not attempting boot\n",
+-		      __FUNCTION__, kernel_size >> 10);
+-		goto exit_error;
+-	}
+-	/* Convert to number of eMMC blocks to read */
+-	kernel_blocks = ((lbaint_t)kernel_size + (mmc_blk_size - 1)) >> mmc_blk_shift;
+-	/* Read remainder of kernel */
+-	ret = read_mmc(CONFIG_SYS_LOAD_ADDR + mmc_blk_size, mmc_block + 1, kernel_blocks - 1);
+-	if (ret) {
+-		debug("%s: Error %d reading %lu eMMC blocks\n", __FUNCTION__, ret, kernel_blocks - 1);
+-		goto exit_error;
++}
++
++/*
++ * Nothing could be started, and this bootloader came from the eMMC, so no
++ * button was held: wait a minute and restart. The cause may pass (a read
++ * error), and a camera without a cable gains nothing by waiting in
++ * recovery. The first-stage loader's count is cleared first: this is not a
++ * failure of this copy of the bootloader. A key on the console: recovery.
++ */
++static void bench_retry_later(const char *why)
++{
++	int i;
++
++	printf("BENCH: %s\n", why);
++	printf("BENCH: restarting in %d s; any key for recovery (fastboot)\n", BENCH_RETRY_SECONDS);
++	boot_status_complete(false);
++	for (i = 0; i < BENCH_RETRY_SECONDS * 10; i++) {
++		kick_watchdog();
++		if (tstc()) {
++			(void)getc();
++			bench_recovery("key pressed: recovery");
++			return;
++		}
++		mdelay(100);
++	}
++	printf("BENCH: restarting\n");
++	_machine_restart();
++}
++
++/*
++ * BENCH: replaces Amazon's do_pie_autoboot().
++ *
++ * Started from the NOR backup: recovery, nothing on the eMMC is started.
++ * Otherwise: the Linux image the slot record and the images themselves point
++ * to (bench_choose_slot()), whichever copy of this bootloader is running.
++ * Recovery only when neither slot holds an intact image of ours.
++ */
++int do_pie_autoboot(void)
++{
++	static char scratch_ram_str[9] = {0};
++	static char *argv[1];
++	const struct andr_img_hdr *hdr =
++		(const struct andr_img_hdr *)CONFIG_SYS_LOAD_ADDR;
++	int slot, failed_starts, attempt;
++
++	if (get_uboot_boot_slot() == INVALID_BOOT_SLOT_VAL) {
++		bench_recovery("started from the NOR backup: recovery, nothing on the eMMC is started");
++		return 0;
+ 	}
+-	/* Do thermal check - will potentially delay boot for thermal reasons */
++	if (!ethinit)
++		printf("BENCH: Ethernet did not initialise; Linux is started all the same\n");
++	failed_starts = TS2_UBOOT_GET_VAL(readl((volatile u32 *)TESTSTAT2_REG), COUNT);
++	if (failed_starts >= 2)
++		printf("BENCH: note: the loader counts %d starts in a row of this copy of the bootloader\n",
++		       failed_starts);
++
++	boot_status_waypoint();
++	if (blk_select_hwpart_devnum(IF_TYPE_MMC, 0, 0)) {
++		bench_retry_later("cannot select the eMMC main area");
++		return 0;
++	}
++	slot = bench_choose_slot();
++	if (slot < 0) {
++		bench_retry_later("neither slot holds an intact image of ours");
++		return 0;
++	}
++	/* a kernel that panics restarts, where Amazon's setting stops for ever */
++	if (!private_bootargs || !strstr(private_bootargs, "panic="))
++		append_bootargs("panic=5");
++	/* Amazon's thermal check: may delay the start when the board is hot */
+ 	pie_thermal_check();
+-	/* Setup argc/argv (we're not calling do_bootm directly, so we don't
+-	 * need argv[0] to be 'bootm') */
+ 	snprintf(scratch_ram_str, sizeof(scratch_ram_str), "%08x", CONFIG_SYS_LOAD_ADDR);
+ 	argv[0] = scratch_ram_str;
+-	/* Perform bootm processing */
+-	boot_status_waypoint();
+-	ret = do_bootm_states(NULL, 0, 1, argv,
+-			BOOTM_STATE_START | BOOTM_STATE_FINDOS |
+-			BOOTM_STATE_FINDOTHER | BOOTM_STATE_LOADOS |
+-			BOOTM_STATE_OS_CMDLINE | BOOTM_STATE_OS_PREP |
+-			BOOTM_STATE_OS_FAKE_GO | BOOTM_STATE_OS_GO,
+-			&images, 1);
+-	if (ret) {
+-		debug("%s: Error %d booting kernel\n", __FUNCTION__, ret);
+-		goto exit_error;
++	for (attempt = 0; attempt < 2; attempt++) {
++		bench_linux_slot = slot;
++		bench_set_slot_suffix(slot);
++		boot_status_waypoint();
++		printf("BENCH: starting the boot image \"%.16s\" from slot %d\n",
++		       (const char *)hdr->name, slot);
++		do_bootm_states(NULL, 0, 1, argv,
++				BOOTM_STATE_START | BOOTM_STATE_FINDOS |
++				BOOTM_STATE_FINDOTHER | BOOTM_STATE_LOADOS |
++				BOOTM_STATE_OS_CMDLINE | BOOTM_STATE_OS_PREP |
++				BOOTM_STATE_OS_FAKE_GO | BOOTM_STATE_OS_GO,
++				&images, 1);
++		/* Only reached when the image was refused or did not start:
++		 * the other slot's image, once, if it is one of ours and intact */
++		printf("BENCH: slot %c: the boot image was refused or did not start\n", 'a' + slot);
++		slot = !slot;
++		if (attempt || bench_load_slot(slot))
++			break;
+ 	}
+-
+-exit_no_error:
++	bench_retry_later("no boot image could be started");
+ 	return 0;
++}
+ 
+-exit_error:
+-	printf("%s: Failed to autoboot kernel (%d)\n", __FUNCTION__, ret);
+-	if (ret == 0)
+-		ret = -1;
+-	return ret;
++/* "slots": show the slot record, or change one slot of it. */
++static int do_slots(cmd_tbl_t *cmdtp, int flag, int argc, char * const argv[])
++{
++	boot_ctrl_t b;
++	int slot;
++
++	if (blk_select_hwpart_devnum(IF_TYPE_MMC, 0, 0) || bench_slots_read(&b)) {
++		printf("the slot record cannot be read\n");
++		return 1;
++	}
++	if (argc == 1) {
++		bench_slots_print(&b);
++		return 0;
++	}
++	if (argc != 6 || strcmp(argv[1], "set") || (strcmp(argv[2], "a") && strcmp(argv[2], "b")))
++		return CMD_RET_USAGE;
++	if (!bench_storage_write_ok) {
++		printf("BLOCKED: \"storagewrite on\" first\n");
++		return 1;
++	}
++	slot = argv[2][0] - 'a';
++	{
++		ulong v[3], max[3] = { 15, 7, 1 };
++		char *end;
++		int i;
++
++		for (i = 0; i < 3; i++) {
++			v[i] = simple_strtoul(argv[3 + i], &end, 10);
++			if (end == argv[3 + i] || *end || v[i] > max[i]) {
++				printf("REFUSED: priority 1-15, tries 0-7, successful 0 or 1\n");
++				return 1;
++			}
++		}
++		if (b.magic != BOOTCTRL_MAGIC) {
++			printf("REFUSED: there is no valid record to change (Linux writes one: slotctl confirm)\n");
++			return 1;
++		}
++		/* never 0, and never equal: Amazon's code rewrites a record whose
++		 * priorities are equal, and with a 0 its loader stops falling over
++		 * between the bootloader copies */
++		if (v[0] == 0 || v[0] == b.slot_info[!slot].priority) {
++			printf("REFUSED: the priority must be 1 to 15 and differ from the other slot's\n");
++			return 1;
++		}
++		b.slot_info[slot].priority = v[0];
++		b.slot_info[slot].tries_remaining = v[1];
++		b.slot_info[slot].successful_boot = v[2];
++	}
++	if (bench_slots_write(&b))
++		return 1;
++	bench_slots_print(&b);
++	return 0;
+ }
+ 
++U_BOOT_CMD(
++	slots, 6, 0, do_slots,
++	"show the slot record, or change one slot (after \"storagewrite on\")",
++	"\nslots set <a|b> <priority 0-15> <tries 0-7> <successful 0|1>"
++);
++
+ #endif /*  !(defined CONFIG_SPL_BUILD) */
+ #endif /* defined CONFIG_PIE_AUTOBOOT_KERNEL */
+ #endif /*  defined (CONFIG_BOARD_LATE_INIT) */
+@@ -2096,3 +2445,69 @@ bool unsigned_flashing_allowed(void)
+ 	    (teststat2 & TS2_SPL_SIG_ENFORCE_SIGN_MASK));
+ }
+ #endif
++
++/* --- bench build: read-only storage switch --- */
++#ifndef CONFIG_SPL_BUILD
++#include <command.h>
++#include <bench_guard.h>
++
++int bench_storage_write_ok;
++
++int bench_write_blocked(const char *what)
++{
++	if (bench_storage_write_ok)
++		return 0;
++	printf("BLOCKED %s: storage is read-only in this build "
++	       "(\"storagewrite on\" allows it)\n", what);
++	return 1;
++}
++
++static int bench_nor_low_ok;
++
++/*
++ * Everything below the backup U-Boot in the NOR (first-stage loader, key,
++ * RPMB reference, environment, factory data) exists once only.
++ */
++int bench_nor_low_blocked(unsigned int offset, unsigned int len)
++{
++	/* never past the end of the chip: the address could wrap to 0 */
++	if (offset >= NOR_SPI_SIZE || len > NOR_SPI_SIZE - offset) {
++		printf("BLOCKED NOR write at 0x%x, length 0x%x: past the end of the chip\n",
++		       offset, len);
++		return 1;
++	}
++	if (offset >= NOR_SPI_UBOOT_OFFSET || bench_nor_low_ok)
++		return 0;
++	printf("BLOCKED NOR write at 0x%x: below 0x%x nothing has a second copy "
++	       "(\"storagewrite nor-low\" allows it)\n",
++	       offset, NOR_SPI_UBOOT_OFFSET);
++	return 1;
++}
++
++static int do_storagewrite(cmd_tbl_t *cmdtp, int flag, int argc,
++			   char * const argv[])
++{
++	if (argc == 2 && !strcmp(argv[1], "on")) {
++		bench_storage_write_ok = 1;
++		bench_nor_low_ok = 0;
++	} else if (argc == 2 && !strcmp(argv[1], "nor-low")) {
++		bench_storage_write_ok = 1;
++		bench_nor_low_ok = 1;
++	} else if (argc == 2 && !strcmp(argv[1], "off")) {
++		bench_storage_write_ok = 0;
++		bench_nor_low_ok = 0;
++	}
++	printf("eMMC writes and NOR writes from 0x%x up: %s\n",
++	       NOR_SPI_UBOOT_OFFSET,
++	       bench_storage_write_ok ? "ALLOWED" : "blocked");
++	printf("NOR writes below 0x%x: %s\n", NOR_SPI_UBOOT_OFFSET,
++	       bench_nor_low_ok ? "ALLOWED" : "blocked");
++	return 0;
++}
++
++U_BOOT_CMD(
++	storagewrite, 2, 0, do_storagewrite,
++	"allow or block eMMC and NOR flash writes (blocked at every start)",
++	"on|off|nor-low"
++);
++#endif
+diff --git a/bootable/bootloader/u-boot/mt7628/cmd/mmc.c b/bootable/bootloader/u-boot/mt7628/cmd/mmc.c
+index b2761e9..60ab5ff 100644
+--- a/bootable/bootloader/u-boot/mt7628/cmd/mmc.c
++++ b/bootable/bootloader/u-boot/mt7628/cmd/mmc.c
+@@ -9,6 +9,7 @@
+ #include <command.h>
+ #include <console.h>
+ #include <mmc.h>
++#include <bench_guard.h>
+ 
+ static int curr_device = -1;
+ 
+@@ -570,6 +571,9 @@ static int do_mmc_hwpartition(cmd_tbl_t *cmdtp, int flag,
+ 			       pconf.gp_part[pidx].wr_rel_set ? "on" : "off");
+ 	}
+ 
++	if (mode != MMC_HWPART_CONF_CHECK &&
++	    bench_write_blocked("eMMC configuration write"))
++		return CMD_RET_FAILURE;
+ 	if (!mmc_hwpart_config(mmc, &pconf, mode)) {
+ 		if (mode == MMC_HWPART_CONF_COMPLETE)
+ 			puts("Partitioning successful, "
+@@ -606,6 +610,8 @@ static int do_mmc_bootbus(cmd_tbl_t *cmdtp, int flag,
+ 	}
+ 
+ 	/* acknowledge to be sent during boot operation */
++	if (bench_write_blocked("eMMC configuration write"))
++		return CMD_RET_FAILURE;
+ 	return mmc_set_boot_bus_width(mmc, width, reset, mode);
+ }
+ static int do_mmc_boot_resize(cmd_tbl_t *cmdtp, int flag,
+@@ -630,6 +636,8 @@ static int do_mmc_boot_resize(cmd_tbl_t *cmdtp, int flag,
+ 		return CMD_RET_FAILURE;
+ 	}
+ 
++	if (bench_write_blocked("eMMC configuration write"))
++		return CMD_RET_FAILURE;
+ 	if (mmc_boot_partition_size_change(mmc, bootsize, rpmbsize)) {
+ 		printf("EMMC boot partition Size change Failed.\n");
+ 		return CMD_RET_FAILURE;
+@@ -664,6 +672,8 @@ static int do_mmc_partconf(cmd_tbl_t *cmdtp, int flag,
+ 	}
+ 
+ 	/* acknowledge to be sent during boot operation */
++	if (bench_write_blocked("eMMC configuration write"))
++		return CMD_RET_FAILURE;
+ 	return mmc_set_part_conf(mmc, ack, part_num, access);
+ }
+ static int do_mmc_rst_func(cmd_tbl_t *cmdtp, int flag,
+@@ -698,6 +708,8 @@ static int do_mmc_rst_func(cmd_tbl_t *cmdtp, int flag,
+ 		return CMD_RET_FAILURE;
+ 	}
+ 
++	if (bench_write_blocked("eMMC configuration write"))
++		return CMD_RET_FAILURE;
+ 	return mmc_set_rst_n_function(mmc, enable);
+ }
+ #endif
+diff --git a/bootable/bootloader/u-boot/mt7628/common/bootm.c b/bootable/bootloader/u-boot/mt7628/common/bootm.c
+index d2581d6..13f5797 100644
+--- a/bootable/bootloader/u-boot/mt7628/common/bootm.c
++++ b/bootable/bootloader/u-boot/mt7628/common/bootm.c
+@@ -928,12 +928,54 @@ static const void *boot_get_kernel(cmd_tbl_t *cmdtp, int flag, int argc,
+ 			      hdr->kernel_size, hdr->ramdisk_size,
+ 			      hdr->page_size);
+ 
+-			if (!(amzn_image_verify_safe(buf, boot_image_signature,
+-						     boot_image_size, 0) &
++			/*
++			 * BENCH: the check is inverted. An image signed by
++			 * Amazon is their stock boot image; its ramdisk runs
++			 * update_uboot, which would copy the eMMC U-Boot over
++			 * the backup U-Boot in the unprotected NOR. Refuse it.
++			 * An image that is not signed by Amazon is ours.
++			 */
++			if (amzn_image_verify_safe(buf, boot_image_signature,
++						   boot_image_size, 0) &
+ 				(AMZN_IMAGE_SIGNED |
++				 AMZN_IMAGE_DEVSIGNED |
+ 				 AMZN_IMAGE_DEVSIGNED_UNLOCKED |
+-				 AMZN_IMAGE_DEVSIGNED_ENG)))
++				 AMZN_IMAGE_DEVSIGNED_ENG)) {
++				printf("BENCH: REFUSED. This is a boot image signed by Amazon.\n"
++				       "Its ramdisk would rewrite the bootloader in the NOR chip.\n");
+ 				return NULL;
++			}
++			/*
++			 * Second test, independent of the signature code: our
++			 * images carry "bench" in the header's name field,
++			 * which Amazon leaves empty.
++			 */
++			if (strncmp((const char *)hdr->name, "bench", 5) != 0) {
++				printf("BENCH: REFUSED. The boot image header is not marked \"bench\".\n");
++				return NULL;
++			}
++			{
++				static char cl[ANDR_BOOT_ARGS_SIZE + 1];
++
++				char *c;
++
++				if (!memchr(hdr->cmdline, 0, ANDR_BOOT_ARGS_SIZE)) {
++					printf("BENCH: REFUSED. The boot image's command line is not terminated.\n");
++					return NULL;
++				}
++				memcpy(cl, hdr->cmdline, ANDR_BOOT_ARGS_SIZE);
++				cl[ANDR_BOOT_ARGS_SIZE] = '\0';
++				/* the kernel reads '-' and '_' in parameter names as the same */
++				for (c = cl; *c; c++)
++					if (*c == '-')
++						*c = '_';
++				if (strstr(cl, "pie_nor_spi") || strstr(cl, "mtdparts")) {
++					printf("BENCH: REFUSED. The boot image's command line sets NOR partitions.\n");
++					return NULL;
++				}
++			}
++			printf("BENCH: boot image \"%.16s\" is not signed by Amazon: starting it\n",
++			       (const char *)hdr->name);
+ 		}
+ #endif
+ 		if (android_image_get_kernel(buf, images->verify,
+diff --git a/bootable/bootloader/u-boot/mt7628/configs/pie_bench_defconfig b/bootable/bootloader/u-boot/mt7628/configs/pie_bench_defconfig
+new file mode 100644
+index 0000000..5a15f8e
+--- /dev/null
++++ b/bootable/bootloader/u-boot/mt7628/configs/pie_bench_defconfig
+@@ -0,0 +1,566 @@
++#
++# U-Boot 2016.09-rc1 Configuration
++#
++CONFIG_HAVE_ARCH_IOREMAP=y
++# CONFIG_ARC is not set
++# CONFIG_ARM is not set
++# CONFIG_AVR32 is not set
++# CONFIG_BLACKFIN is not set
++# CONFIG_M68K is not set
++# CONFIG_MICROBLAZE is not set
++CONFIG_MIPS=y
++# CONFIG_NDS32 is not set
++# CONFIG_NIOS2 is not set
++# CONFIG_OPENRISC is not set
++# CONFIG_PPC is not set
++# CONFIG_SANDBOX is not set
++# CONFIG_SH is not set
++# CONFIG_SPARC is not set
++# CONFIG_X86 is not set
++CONFIG_SYS_ARCH="mips"
++CONFIG_SYS_CPU="mips32"
++CONFIG_SYS_BOARD="mediatek/mt76x8"
++CONFIG_SYS_CONFIG_NAME="shannon"
++CONFIG_SYS_MALLOC_F_LEN=0x1000
++# CONFIG_DM_GPIO is not set
++CONFIG_DM_SERIAL=y
++
++#
++# MIPS architecture
++#
++# CONFIG_TARGET_QEMU_MIPS is not set
++# CONFIG_TARGET_MALTA is not set
++# CONFIG_TARGET_VCT is not set
++# CONFIG_TARGET_DBAU1X00 is not set
++# CONFIG_TARGET_PB1X00 is not set
++# CONFIG_ARCH_ATH79 is not set
++# CONFIG_MACH_PIC32 is not set
++CONFIG_MACH_MEDIATEK_APSOC=y
++CONFIG_SYS_TEXT_BASE=0x80020000
++CONFIG_SYS_DCACHE_SIZE=32768
++CONFIG_SYS_DCACHE_LINE_SIZE=32
++CONFIG_SYS_ICACHE_SIZE=65536
++CONFIG_SYS_ICACHE_LINE_SIZE=32
++
++#
++# Mediatek APSoC platform
++#
++# CONFIG_TARGET_MT76X8 is not set
++CONFIG_TARGET_SHANNON=y
++# CONFIG_PIE_SHANNON is not set
++CONFIG_PIE_P1=y
++CONFIG_PIE_HW_REVISION=1
++# CONFIG_ON_BOARD_64M_DRAM_COMPONENT is not set
++# CONFIG_ON_BOARD_128M_DRAM_COMPONENT is not set
++# CONFIG_ON_BOARD_256M_DRAM_COMPONENT is not set
++# CONFIG_ON_BOARD_512M_DRAM_COMPONENT is not set
++# CONFIG_ON_BOARD_1024M_DRAM_COMPONENT is not set
++CONFIG_ON_BOARD_2048M_DRAM_COMPONENT=y
++CONFIG_MTK_APSOC_SINGLE_ETH_PORT=y
++CONFIG_MTK_APSOC_MMC=y
++CONFIG_RT2880_ETH=y
++# CONFIG_MTK_APSOC_RAM_BUILD is not set
++CONFIG_BOOTDELAY=3
++CONFIG_DEFAULT_DEVICE_TREE="amazon_pie"
++CONFIG_SYS_LITTLE_ENDIAN=y
++CONFIG_CPU_MIPS32_R2=y
++
++#
++# OS boot interface
++#
++CONFIG_MIPS_BOOT_CMDLINE_LEGACY=y
++CONFIG_MIPS_BOOT_ENV_LEGACY=y
++# CONFIG_MIPS_BOOT_FDT is not set
++CONFIG_SUPPORTS_LITTLE_ENDIAN=y
++CONFIG_SUPPORTS_CPU_MIPS32_R2=y
++CONFIG_CPU_MIPS32=y
++CONFIG_MIPS_TUNE_24KC=y
++CONFIG_32BIT=y
++CONFIG_MIPS_L1_CACHE_SHIFT=5
++# CONFIG_DM_KEYBOARD is not set
++# CONFIG_AHCI is not set
++
++#
++# General setup
++#
++CONFIG_LOCALVERSION=""
++CONFIG_LOCALVERSION_AUTO=y
++CONFIG_CC_OPTIMIZE_FOR_SIZE=y
++# CONFIG_DISTRO_DEFAULTS is not set
++CONFIG_SYS_MALLOC_F=y
++CONFIG_EXPERT=y
++CONFIG_SYS_MALLOC_CLEAR_ON_INIT=y
++# CONFIG_TOOLS_DEBUG is not set
++
++#
++# Boot images
++#
++CONFIG_SUPPORT_SPL=y
++CONFIG_SPL=y
++# CONFIG_SPL_SYS_MALLOC_SIMPLE is not set
++# CONFIG_SPL_STACK_R is not set
++# CONFIG_SPL_SEPARATE_BSS is not set
++CONFIG_FIT=y
++CONFIG_SPL_FIT=y
++# CONFIG_FIT_VERBOSE is not set
++# CONFIG_FIT_SIGNATURE is not set
++CONFIG_SPL_FIT_SIGNATURE=y
++# CONFIG_FIT_BEST_MATCH is not set
++CONFIG_SYS_EXTRA_OPTIONS=""
++# CONFIG_UBOOT_GENERATE_FIT is not set
++CONFIG_SPL_LOAD_FIT=y
++
++#
++# Boot timing
++#
++# CONFIG_BOOTSTAGE is not set
++CONFIG_BOOTSTAGE_USER_COUNT=20
++CONFIG_BOOTSTAGE_STASH_ADDR=0
++CONFIG_BOOTSTAGE_STASH_SIZE=4096
++
++#
++# Boot media
++#
++# CONFIG_NAND_BOOT is not set
++# CONFIG_ONENAND_BOOT is not set
++# CONFIG_QSPI_BOOT is not set
++# CONFIG_SATA_BOOT is not set
++# CONFIG_SD_BOOT is not set
++# CONFIG_SPI_BOOT is not set
++# CONFIG_CONSOLE_RECORD is not set
++CONFIG_SYS_NO_FLASH=y
++
++#
++# Command line interface
++#
++CONFIG_CMDLINE=y
++# CONFIG_HUSH_PARSER is not set
++CONFIG_SYS_PROMPT="=> "
++
++#
++# Autoboot options
++#
++CONFIG_AUTOBOOT=y
++# CONFIG_AUTOBOOT_KEYED is not set
++
++#
++# Commands
++#
++
++#
++# Info commands
++#
++CONFIG_CMD_BDI=y
++# CONFIG_CMD_CONSOLE is not set
++# CONFIG_CMD_CPU is not set
++# CONFIG_CMD_LICENSE is not set
++
++#
++# Boot commands
++#
++CONFIG_SUPPORT_BOOTM=y
++CONFIG_CMD_BOOTD=y
++CONFIG_CMD_BOOTM=y
++# CONFIG_CMD_BOOTZ is not set
++# CONFIG_CMD_ELF is not set
++CONFIG_CMD_GO=y
++CONFIG_CMD_RUN=y
++CONFIG_CMD_IMI=y
++# CONFIG_CMD_IMLS is not set
++# CONFIG_CMD_XIMG is not set
++
++#
++# Environment commands
++#
++# CONFIG_CMD_ASKENV is not set
++# CONFIG_CMD_EXPORTENV is not set
++# CONFIG_CMD_IMPORTENV is not set
++# CONFIG_CMD_EDITENV is not set
++# CONFIG_CMD_GREPENV is not set
++CONFIG_CMD_SAVEENV=y
++CONFIG_CMD_ENV_EXISTS=y
++
++#
++# Memory commands
++#
++CONFIG_CMD_MEMORY=y
++CONFIG_CMD_CRC32=y
++# CONFIG_LOOPW is not set
++# CONFIG_CMD_MEMTEST is not set
++# CONFIG_CMD_MX_CYCLIC is not set
++# CONFIG_CMD_MEMINFO is not set
++
++#
++# Device access commands
++#
++# CONFIG_CMD_DM is not set
++# CONFIG_CMD_DEMO is not set
++# CONFIG_CMD_LOADB is not set
++# CONFIG_CMD_LOADS is not set
++# CONFIG_CMD_FLASH is not set
++# CONFIG_CMD_ARMFLASH is not set
++# CONFIG_CMD_MMC is not set
++# CONFIG_CMD_NAND is not set
++# CONFIG_CMD_SF is not set
++# CONFIG_CMD_SPI is not set
++# CONFIG_CMD_I2C is not set
++# CONFIG_CMD_USB is not set
++# CONFIG_CMD_DFU is not set
++# CONFIG_CMD_USB_MASS_STORAGE is not set
++# CONFIG_CMD_FPGA is not set
++# CONFIG_CMD_GPIO is not set
++
++#
++# Shell scripting commands
++#
++CONFIG_CMD_ECHO=y
++# CONFIG_CMD_ITEST is not set
++# CONFIG_CMD_SOURCE is not set
++# CONFIG_CMD_SETEXPR is not set
++
++#
++# Network commands
++#
++CONFIG_CMD_NET=y
++CONFIG_CMD_TFTPPUT=y
++# CONFIG_CMD_TFTPSRV is not set
++# CONFIG_CMD_RARP is not set
++# CONFIG_CMD_DHCP is not set
++# CONFIG_CMD_NFS is not set
++# CONFIG_CMD_MII is not set
++# CONFIG_CMD_PING is not set
++# CONFIG_CMD_CDP is not set
++# CONFIG_CMD_SNTP is not set
++# CONFIG_CMD_DNS is not set
++# CONFIG_CMD_LINK_LOCAL is not set
++
++#
++# Misc commands
++#
++# CONFIG_CMD_CACHE is not set
++# CONFIG_CMD_TIME is not set
++# CONFIG_CMD_MISC is not set
++# CONFIG_CMD_TIMER is not set
++# CONFIG_CMD_QFW is not set
++
++#
++# Power commands
++#
++
++#
++# Security commands
++#
++
++#
++# Filesystem commands
++#
++# CONFIG_CMD_EXT2 is not set
++# CONFIG_CMD_EXT4 is not set
++# CONFIG_CMD_FAT is not set
++# CONFIG_CMD_FS_GENERIC is not set
++CONFIG_SUPPORT_OF_CONTROL=y
++
++#
++# Device Tree Control
++#
++# CONFIG_OF_CONTROL is not set
++CONFIG_OF_LIST="amazon_pie"
++CONFIG_NET=y
++# CONFIG_NET_RANDOM_ETHADDR is not set
++# CONFIG_NETCONSOLE is not set
++CONFIG_NET_TFTP_VARS=y
++CONFIG_BOOTP_VCI_STRING="U-Boot"
++
++#
++# Device Drivers
++#
++
++#
++# Generic Driver Options
++#
++CONFIG_DM=y
++CONFIG_SPL_DM=y
++CONFIG_DM_WARN=y
++# CONFIG_DM_DEVICE_REMOVE is not set
++CONFIG_DM_STDIO=y
++CONFIG_DM_SEQ_ALIAS=y
++# CONFIG_SPL_DM_SEQ_ALIAS is not set
++# CONFIG_REGMAP is not set
++# CONFIG_SPL_REGMAP is not set
++# CONFIG_DEVRES is not set
++# CONFIG_ADC is not set
++# CONFIG_ADC_EXYNOS is not set
++# CONFIG_ADC_SANDBOX is not set
++# CONFIG_BLK is not set
++# CONFIG_BLOCK_CACHE is not set
++
++#
++# Clock
++#
++# CONFIG_CLK is not set
++# CONFIG_CPU is not set
++
++#
++# Hardware crypto devices
++#
++# CONFIG_FSL_CAAM is not set
++
++#
++# Demo for driver model
++#
++# CONFIG_DM_DEMO is not set
++
++#
++# DFU support
++#
++# CONFIG_DFU_TFTP is not set
++
++#
++# DMA Support
++#
++# CONFIG_DMA is not set
++# CONFIG_TI_EDMA3 is not set
++
++#
++# GPIO Support
++#
++# CONFIG_ATMEL_PIO4 is not set
++# CONFIG_INTEL_BROADWELL_GPIO is not set
++# CONFIG_LPC32XX_GPIO is not set
++# CONFIG_VYBRID_GPIO is not set
++
++#
++# I2C support
++#
++# CONFIG_DM_I2C is not set
++# CONFIG_DM_I2C_COMPAT is not set
++# CONFIG_SYS_I2C_DW is not set
++# CONFIG_CROS_EC_KEYB is not set
++
++#
++# LED Support
++#
++# CONFIG_LED is not set
++# CONFIG_SPL_LED is not set
++
++#
++# Mailbox Controller Support
++#
++
++#
++# Memory Controller drivers
++#
++
++#
++# Multifunction device drivers
++#
++# CONFIG_MISC is not set
++# CONFIG_CROS_EC is not set
++# CONFIG_FSL_SEC_MON is not set
++# CONFIG_MXC_OCOTP is not set
++# CONFIG_PWRSEQ is not set
++# CONFIG_PCA9551_LED is not set
++# CONFIG_SYSRESET is not set
++# CONFIG_WINBOND_W83627 is not set
++CONFIG_MT76X8_EFUSE=y
++
++#
++# MMC Host controller Support
++#
++# CONFIG_DM_MMC is not set
++
++#
++# MTD Support
++#
++# CONFIG_MTD is not set
++
++#
++# NAND Device Support
++#
++# CONFIG_NAND_DENALI is not set
++# CONFIG_NAND_VF610_NFC is not set
++# CONFIG_NAND_PXA3XX is not set
++# CONFIG_NAND_ARASAN is not set
++
++#
++# Generic NAND options
++#
++# CONFIG_SYS_NAND_U_BOOT_LOCATIONS is not set
++# CONFIG_SPL_NAND_DENALI is not set
++
++#
++# SPI Flash Support
++#
++CONFIG_SPI_FLASH=y
++# CONFIG_SPI_FLASH_LARGE_NONE is not set
++CONFIG_SPI_FLASH_BAR=y
++# CONFIG_SPI_FLASH_USE_4B_ADDR is not set
++# CONFIG_SPI_FLASH_ATMEL is not set
++# CONFIG_SPI_FLASH_EON is not set
++# CONFIG_SPI_FLASH_GIGADEVICE is not set
++CONFIG_SPI_FLASH_MACRONIX=y
++# CONFIG_SPI_FLASH_SPANSION is not set
++# CONFIG_SPI_FLASH_STMICRO is not set
++# CONFIG_SPI_FLASH_SST is not set
++CONFIG_SPI_FLASH_WINBOND=y
++CONFIG_SPI_FLASH_USE_4K_SECTORS=y
++# CONFIG_SPI_FLASH_MTD is not set
++# CONFIG_DM_ETH is not set
++# CONFIG_PHYLIB is not set
++# CONFIG_NETDEVICES is not set
++
++#
++# PCI
++#
++# CONFIG_DM_PCI is not set
++
++#
++# Pin controllers
++#
++# CONFIG_PINCTRL is not set
++# CONFIG_SPL_PINCTRL is not set
++
++#
++# Power
++#
++# CONFIG_DM_PMIC is not set
++# CONFIG_DM_REGULATOR is not set
++# CONFIG_DM_PWM is not set
++# CONFIG_RAM is not set
++
++#
++# Remote Processor drivers
++#
++
++#
++# Reset Controller Support
++#
++
++#
++# Real Time Clock
++#
++# CONFIG_DM_RTC is not set
++
++#
++# Serial drivers
++#
++CONFIG_REQUIRE_SERIAL_CONSOLE=y
++CONFIG_SERIAL_PRESENT=y
++CONFIG_SPL_SERIAL_PRESENT=y
++CONFIG_DEBUG_UART=y
++# CONFIG_DEBUG_UART_ALTERA_JTAGUART is not set
++# CONFIG_DEBUG_UART_ALTERA_UART is not set
++CONFIG_DEBUG_UART_NS16550=y
++# CONFIG_DEBUG_UART_S5P is not set
++# CONFIG_DEBUG_UART_UARTLITE is not set
++# CONFIG_DEBUG_UART_ARM_DCC is not set
++# CONFIG_DEBUG_UART_ZYNQ is not set
++# CONFIG_DEBUG_UART_PL010 is not set
++# CONFIG_DEBUG_UART_PL011 is not set
++CONFIG_DEBUG_UART_BASE=0xb0000c00
++CONFIG_DEBUG_UART_CLOCK=40000000
++CONFIG_DEBUG_UART_SHIFT=2
++# CONFIG_DEBUG_UART_BOARD_INIT is not set
++CONFIG_DEBUG_UART_ANNOUNCE=y
++# CONFIG_DEBUG_UART_SKIP_INIT is not set
++# CONFIG_ALTERA_JTAG_UART is not set
++# CONFIG_ALTERA_UART is not set
++# CONFIG_FSL_LPUART is not set
++CONFIG_SYS_NS16550=y
++# CONFIG_MSM_SERIAL is not set
++
++#
++# Sound support
++#
++# CONFIG_SOUND is not set
++
++#
++# SPI Support
++#
++# CONFIG_DM_SPI is not set
++# CONFIG_FSL_ESPI is not set
++# CONFIG_TI_QSPI is not set
++CONFIG_MTK_APSOC_SPI=y
++
++#
++# SPMI support
++#
++# CONFIG_SPMI is not set
++# CONFIG_DM_THERMAL is not set
++
++#
++# Timer Support
++#
++# CONFIG_TIMER is not set
++
++#
++# TPM support
++#
++# CONFIG_USB is not set
++
++#
++# Graphics support
++#
++# CONFIG_DM_VIDEO is not set
++
++#
++# TrueType Fonts
++#
++# CONFIG_VIDEO_VESA is not set
++# CONFIG_VIDEO_LCD_ANX9804 is not set
++# CONFIG_VIDEO_LCD_SSD2828 is not set
++# CONFIG_VIDEO_MVEBU is not set
++# CONFIG_DISPLAY is not set
++# CONFIG_VIDEO_BRIDGE is not set
++# CONFIG_PHYS_TO_BUS is not set
++
++#
++# File systems
++#
++
++#
++# Library routines
++#
++# CONFIG_CC_OPTIMIZE_LIBS_FOR_SPEED is not set
++CONFIG_HAVE_PRIVATE_LIBGCC=y
++CONFIG_USE_PRIVATE_LIBGCC=y
++CONFIG_SYS_HZ=1000
++# CONFIG_USE_TINY_PRINTF is not set
++# CONFIG_REGEX is not set
++# CONFIG_LIB_RAND is not set
++CONFIG_UFBL=y
++CONFIG_ENABLE_IDME=y
++CONFIG_IDME_DEFAULT_MMCNO=0
++CONFIG_USERDATA_IDME_ADDR=0
++CONFIG_IDME_PARTITION_NUM=2
++CONFIG_IDME_FASTBOOT_RESPONSE=y
++CONFIG_ENABLE_BCB=y
++CONFIG_SECURE_UNLOCK=y
++CONFIG_SECURE_BOOT=y
++CONFIG_UFBL_SPL=y
++# CONFIG_ENABLE_IDME_SPL is not set
++CONFIG_ENABLE_BCB_SPL=y
++CONFIG_ENABLE_FOS_FLAGS=y
++CONFIG_LIBTOMMATH=y
++CONFIG_LIBTOMCRYPT=y
++# CONFIG_CMD_DHRYSTONE is not set
++CONFIG_RSA=y
++CONFIG_SPL_RSA=y
++CONFIG_RSA_SOFTWARE_EXP=y
++# CONFIG_TPM is not set
++
++#
++# Hashing Support
++#
++# CONFIG_SHA1 is not set
++CONFIG_SHA256=y
++# CONFIG_SHA_HW_ACCEL is not set
++
++#
++# Compression Support
++#
++# CONFIG_LZ4 is not set
++# CONFIG_ERRNO_STR is not set
++# CONFIG_OF_LIBFDT is not set
++CONFIG_SPL_OF_LIBFDT=y
++# CONFIG_UNIT_TEST is not set
+diff --git a/bootable/bootloader/u-boot/mt7628/drivers/mmc/mmc_write.c b/bootable/bootloader/u-boot/mt7628/drivers/mmc/mmc_write.c
+index 0f8b5c7..9315fb5 100644
+--- a/bootable/bootloader/u-boot/mt7628/drivers/mmc/mmc_write.c
++++ b/bootable/bootloader/u-boot/mt7628/drivers/mmc/mmc_write.c
+@@ -14,6 +14,7 @@
+ #include <div64.h>
+ #include <linux/math64.h>
+ #include "mmc_private.h"
++#include <bench_guard.h>
+ 
+ static ulong mmc_erase_t(struct mmc *mmc, ulong start, lbaint_t blkcnt)
+ {
+@@ -21,6 +22,14 @@ static ulong mmc_erase_t(struct mmc *mmc, ulong start, lbaint_t blkcnt)
+ 	ulong end;
+ 	int err, start_cmd, end_cmd;
+ 
++	if (bench_write_blocked("eMMC erase"))
++		return 1;
++	if (mmc_get_blk_desc(mmc)->hwpart != 0) {
++		printf("BLOCKED eMMC erase: hardware area %d is selected; this build only writes the main area\n",
++		       mmc_get_blk_desc(mmc)->hwpart);
++		return 1;
++	}
++
+ 	if (mmc->high_capacity) {
+ 		end = start + blkcnt - 1;
+ 	} else {
+@@ -123,6 +132,14 @@ static ulong mmc_write_blocks(struct mmc *mmc, lbaint_t start,
+ 	struct mmc_data data;
+ 	int timeout = 1000;
+ 
++	if (bench_write_blocked("eMMC write"))
++		return 0;
++	if (mmc_get_blk_desc(mmc)->hwpart != 0) {
++		printf("BLOCKED eMMC write: hardware area %d is selected; this build only writes the main area\n",
++		       mmc_get_blk_desc(mmc)->hwpart);
++		return 0;
++	}
++
+ 	if ((start + blkcnt) > mmc_get_blk_desc(mmc)->lba) {
+ 		printf("MMC: block number 0x" LBAF " exceeds max(0x" LBAF ")\n",
+ 		       start + blkcnt, mmc_get_blk_desc(mmc)->lba);
+diff --git a/bootable/bootloader/u-boot/mt7628/drivers/mmc/rpmb.c b/bootable/bootloader/u-boot/mt7628/drivers/mmc/rpmb.c
+index 677fbd8..cb0c619 100644
+--- a/bootable/bootloader/u-boot/mt7628/drivers/mmc/rpmb.c
++++ b/bootable/bootloader/u-boot/mt7628/drivers/mmc/rpmb.c
+@@ -15,6 +15,7 @@
+ #include <u-boot/sha256.h>
+ #include <rpmb.h>
+ #include "mmc_private.h"
++#include <bench_guard.h>
+ 
+ /* Request codes */
+ #define RPMB_REQ_KEY		1
+@@ -241,6 +242,9 @@ int mmc_rpmb_get_counter(struct mmc *mmc, unsigned long *pcounter)
+ int mmc_rpmb_set_key(struct mmc *mmc, void *key)
+ {
+ 	ALLOC_CACHE_ALIGN_BUFFER(struct s_rpmb, rpmb_frame, 1);
++
++	if (bench_write_blocked("eMMC RPMB key programming"))
++		return -1;
+ 	/* Fill the request */
+ 	memset(rpmb_frame, 0, sizeof(struct s_rpmb));
+ 	rpmb_frame->request = cpu_to_be16(RPMB_REQ_KEY);
+@@ -292,6 +296,9 @@ int mmc_rpmb_write(struct mmc *mmc, void *addr, unsigned short blk,
+ 	unsigned long wcount;
+ 	int i;
+ 
++	if (bench_write_blocked("eMMC RPMB write"))
++		return 0;
++
+ 	for (i = 0; i < cnt; i++) {
+ 		if (mmc_rpmb_get_counter(mmc, &wcount)) {
+ 			printf("Cannot read RPMB write counter\n");
+diff --git a/bootable/bootloader/u-boot/mt7628/drivers/mtd/spi/spi_flash.c b/bootable/bootloader/u-boot/mt7628/drivers/mtd/spi/spi_flash.c
+index a26335a..9fd2333 100644
+--- a/bootable/bootloader/u-boot/mt7628/drivers/mtd/spi/spi_flash.c
++++ b/bootable/bootloader/u-boot/mt7628/drivers/mtd/spi/spi_flash.c
+@@ -20,6 +20,7 @@
+ #include <dma.h>
+ 
+ #include "sf_internal.h"
++#include <bench_guard.h>
+ 
+ DECLARE_GLOBAL_DATA_PTR;
+ 
+@@ -446,6 +447,10 @@ int spi_flash_write_common(struct spi_flash *flash, const u8 *cmd,
+ 
+ int spi_flash_cmd_erase_ops(struct spi_flash *flash, u32 offset, size_t len)
+ {
++	if (bench_write_blocked("NOR flash erase"))
++		return -EPERM;
++	if (bench_nor_low_blocked(offset, len))
++		return -EPERM;
+ 	u32 erase_size, erase_addr;
+ 	u8 cmd[SPI_FLASH_CMD_LEN];
+ 	int ret = -1;
+@@ -498,6 +503,10 @@ int spi_flash_cmd_erase_ops(struct spi_flash *flash, u32 offset, size_t len)
+ int spi_flash_cmd_write_ops(struct spi_flash *flash, u32 offset,
+ 		size_t len, const void *buf)
+ {
++	if (bench_write_blocked("NOR flash program"))
++		return -EPERM;
++	if (bench_nor_low_blocked(offset, len))
++		return -EPERM;
+ 	struct spi_slave *spi = flash->spi;
+ 	unsigned long byte_addr, page_size;
+ 	u32 write_addr;
+@@ -1113,6 +1122,12 @@ static void macronix_lock_size(struct spi_flash *flash, u32 *lowest, u32 *size)
+ 
+ static int macronix_lock(struct spi_flash *flash, u32 ofs, size_t len)
+ {
++	/*
++	 * BENCH: never. WP# is grounded on this board, so a lock set here
++	 * could only be undone with the chip off the board.
++	 */
++	printf("BLOCKED NOR flash write protection: this build never sets it\n");
++	return -EPERM;
+ 	u8 sreg, creg, size_bits = 0;
+ 	size_t rounded_len;
+ 	struct macronix_lock_size actual = {0};
+@@ -1215,6 +1230,8 @@ static int macronix_lock(struct spi_flash *flash, u32 ofs, size_t len)
+ 
+ static int macronix_unlock(struct spi_flash *flash, u32 ofs, size_t len)
+ {
++	if (bench_write_blocked("NOR flash status register write"))
++		return -EPERM;
+ 	int ret;
+ 	u8 sreg;
+ 	struct macronix_lock_size actual = {0};
+@@ -1401,6 +1418,8 @@ static void winbond_lock_size(struct spi_flash *flash, u32 *lowest, u32 *size)
+  * protect 3/4 or 7/8 of the device. This code does not support that. */
+ static int winbond_lock(struct spi_flash *flash, u32 ofs, size_t len)
+ {
++	printf("BLOCKED NOR flash write protection: this build never sets it\n");
++	return -EPERM;
+ 	u8 sreg[2], size_bits = 0;
+ 	size_t rounded_len;
+ 	struct winbond_lock_size actual = {0};
+@@ -1787,11 +1806,17 @@ int spi_flash_scan(struct spi_flash *flash)
+ 		}
+ 	}
+ #endif
+-	/* Flash powers up read-only, so clear BP# bits */
+-	if (idcode[0] == SPI_FLASH_CFI_MFR_ATMEL ||
+-	    idcode[0] == SPI_FLASH_CFI_MFR_MACRONIX ||
+-	    idcode[0] == SPI_FLASH_CFI_MFR_SST)
+-		write_sr(flash, 0);
++	/*
++	 * BENCH: Amazon's code cleared the block-protect bits here on every
++	 * probe with a status register write. Not done: it is a non-volatile
++	 * write straight after power-up, and on the unlocked chip it executes.
++	 */
++	{
++		u8 sr = 0;
++
++		if (read_sr(flash, &sr) == 0 && (sr & 0xfc))
++			printf("BENCH: NOR status register is 0x%02x at probe, left alone\n", sr);
++	}
+ 
+ 	/* Assign spi data */
+ 	flash->name = params->name;
+diff --git a/bootable/bootloader/u-boot/mt7628/include/bench_guard.h b/bootable/bootloader/u-boot/mt7628/include/bench_guard.h
+new file mode 100644
+index 0000000..196746c
+--- /dev/null
++++ b/bootable/bootloader/u-boot/mt7628/include/bench_guard.h
+@@ -0,0 +1,17 @@
++/*
++ * Bench build only (not Amazon's): storage is read-only unless switched on
++ * from the command line with "storagewrite on".
++ */
++#ifndef _BENCH_GUARD_H
++#define _BENCH_GUARD_H
++
++#ifndef CONFIG_SPL_BUILD
++extern int bench_storage_write_ok;
++int bench_write_blocked(const char *what);
++int bench_nor_low_blocked(unsigned int offset, unsigned int len);
++#else
++static inline int bench_write_blocked(const char *what) { return 0; }
++static inline int bench_nor_low_blocked(unsigned int offset, unsigned int len) { return 0; }
++#endif
++
++#endif
+diff --git a/bootable/bootloader/u-boot/mt7628/include/configs/shannon.h b/bootable/bootloader/u-boot/mt7628/include/configs/shannon.h
+index 6f05267..c1505c6 100644
+--- a/bootable/bootloader/u-boot/mt7628/include/configs/shannon.h
++++ b/bootable/bootloader/u-boot/mt7628/include/configs/shannon.h
+@@ -126,7 +126,7 @@ extern int get_raw_uboot_sector(void);
+ #endif
+ 
+ #if defined(CONFIG_SYS_LITTLE_ENDIAN)
+-#define CONFIG_SYS_PROMPT		PLAT_NAME "-mipsel-uboot # "
++#define CONFIG_SYS_PROMPT		"boot9 # "
+ #else
+ #define CONFIG_SYS_PROMPT		PLAT_NAME "-mips-uboot # "
+ #endif
+diff --git a/bootable/bootloader/ufbl-features/project/pie.mk b/bootable/bootloader/ufbl-features/project/pie.mk
+index 8137b08..6125ea0 100644
+--- a/bootable/bootloader/ufbl-features/project/pie.mk
++++ b/bootable/bootloader/ufbl-features/project/pie.mk
+@@ -18,7 +18,8 @@ export UFBL_PROJ_PIE
+ DEFINES += UFBL_PROJ_PIE
+ DEFINES += UFBL_FASTBOOT_RESPONSE
+ ifneq ($(TARGET_BUILD_VARIANT),user)
+-DEFINES += IDME_UPDATE_TABLE=1
++# bench build: never rewrite the identity table at start-up
++# DEFINES += IDME_UPDATE_TABLE=1
+ endif
+ ifeq ($(BOARD_AMAZON_KERNEL_SIGNING),true)
+ DEFINES += BOARD_AMAZON_KERNEL_SIGNING=1
+diff --git a/bootable/bootloader/ufbl-features/project/shannon.mk b/bootable/bootloader/ufbl-features/project/shannon.mk
+index 5c29c86..de987d6 100644
+--- a/bootable/bootloader/ufbl-features/project/shannon.mk
++++ b/bootable/bootloader/ufbl-features/project/shannon.mk
+@@ -15,7 +15,8 @@ export UFBL_PROJ_SHANNON
+ DEFINES += UFBL_PROJ_SHANNON
+ DEFINES += UFBL_FASTBOOT_RESPONSE
+ ifneq ($(TARGET_BUILD_VARIANT),user)
+-DEFINES += IDME_UPDATE_TABLE=1
++# bench build: never rewrite the identity table at start-up
++# DEFINES += IDME_UPDATE_TABLE=1
+ endif
+ #DEFINES += BOARD_AMAZON_KERNEL_SIGNING=1
+ export DEFINES

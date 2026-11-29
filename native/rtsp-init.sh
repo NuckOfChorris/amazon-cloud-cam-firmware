@@ -1,0 +1,106 @@
+#!/system/bin/sh
+# Started by init from our own ramdisk (service "benchstream" in
+# init.mt7628.rc, see tools/make_bootimg.py --wifi). Starts the video chip
+# and serves its H.264 as RTSP on TCP port 8554, with the password stored by
+# tools/stream_password.py in /data/bench/rtsp.conf. Without that file nobody
+# is served. When either half ends, everything ends, and init starts this
+# script again.
+#
+# Night vision is Amazon's own element (gc6500nightvision) in automatic mode:
+# it reads the light sensor and switches the infrared LEDs, the filter and
+# the sensor settings. gstrun gives it the light sensor calibration, which
+# the kernel does not expose on this camera (see native/gstrun.c). Day or
+# night can be forced while the stream runs: gstrun follows the number in
+# /data/bench/settings/night-vision (0 automatic, 1 day, 2 night), which the
+# control service writes (native/speakd.c, PUT /night-vision).
+#
+# The infrared LEDs' brightness is the element's own business too, unless
+# /data/bench/settings/ir-fixed holds 1: then gstrun holds them at the
+# percentage in /data/bench/settings/ir-level whenever it is night (0 is
+# off). Both files are written by the control service (PUT /ir-fixed,
+# PUT /ir-level).
+#
+# Sound is the chip's own Opus stream (16 kHz mono) from its second audio
+# device. A funnel element puts picture and sound, each in the chip's qbox
+# framing, one whole box at a time into the one pipe; rtspserve tells them
+# apart by the box type.
+#
+# rtspserve opens the port and reads the password file as root, then runs as
+# user 9999 ("nobody"). Everything written goes to /tmp, which is RAM.
+export HOME=/tmp
+export GST_REGISTRY=/tmp/gst-registry.bin
+rm -f $GST_REGISTRY
+cd /tmp
+VIDEO="gc6500v4l2src device=/dev/video0 name=VideoSrc buffers=9 sensor-framerate=30 change-isp-framerate=true keyframe-max-dist=30 ! video/x-qbox,width=1920,height=1080,framerate=30/1 ! gc6500nightvision name=NightVision"
+# Echo cancelling. The video chip can take the speaker's sound out of the
+# microphone's (aec=true), but then the microphone runs on the clock of the
+# speaker's bus and stops when that stops. So the canceller is asked for only
+# when that bus is seen running at 16 kHz, which is spkbus's work
+# (native/bus-init.sh): up to 25 seconds are given for it to appear. Without
+# it the stream starts as before, and rtspserve holds the microphone back
+# from whoever is talking instead. /data/bench/settings/echo-cancel with 0
+# in it switches the canceller off; /data/bench/settings/hold-back with 1
+# keeps the hold-back on even with the canceller.
+AEC=
+HOLD=hold-back
+E=1
+[ -s /data/bench/settings/echo-cancel ] && E=$(cat /data/bench/settings/echo-cancel)
+if [ "$E" != 0 ]; then
+	S=/proc/asound/card0/pcm0p/sub0
+	n=0
+	while [ $n -lt 25 ]; do
+		a=$(grep hw_ptr $S/status 2> /dev/null)
+		sleep 1
+		b=$(grep hw_ptr $S/status 2> /dev/null)
+		if [ -n "$a" ] && [ "$a" != "$b" ] && grep -q "rate: 16000 " $S/hw_params 2> /dev/null; then
+			AEC="aec=true"
+			HOLD=no-hold-back
+			break
+		fi
+		n=$((n + 1))
+	done
+fi
+[ -s /data/bench/settings/hold-back ] && [ "$(cat /data/bench/settings/hold-back)" = 1 ] && HOLD=hold-back
+echo "echo canceller: ${AEC:-off}; $HOLD" > /tmp/stream-mode.log
+AUDIO="gc6500alsasrc device=hw:1,1 name=AudioSrc $AEC ! audio/x-qbox,rate=16000,channels=1"
+# Motion. Amazon's own detector (the element "motiondetect") reads the video
+# chip's second output, /dev/video1: for every frame the chip's analysis of
+# the picture, not the picture. It decides by itself whether something
+# moves; gstrun reads its records and writes /tmp/state/motion, which the control
+# service reports (native/gstrun.c, native/speakd.c). The sensitivity (0 to
+# 100; 0 is off) is the number in /data/bench/settings/motion-sensitivity.
+# The queue in front of it holds four frames at most and drops the oldest:
+# a frame of analysis is 146 kB.
+MOTION="gc6500v4l2src device=/dev/video1 name=MotionSrc buffers=13 sensor-framerate=30 ! video/x-qbox,width=1920,height=1080,framerate=30/1 ! queue max-size-buffers=4 max-size-bytes=0 max-size-time=0 leaky=2 ! motiondetect name=Motion output-mode=0 ! fakesink name=MotionSink sync=false async=false"
+PIPE="funnel name=Mix ! fdsink fd=1  $VIDEO ! Mix.  $AUDIO ! Mix.  $MOTION"
+# The microphone volume. The chip starts with "Mic Capture Volume" at 6 of 12
+# (18 dB), which leaves speech across a room very quiet; 10 (30 dB) puts
+# speech close to the camera near -10 dB and a quiet room near -65 dB. The
+# chip is set up afresh each time the pipeline starts, so this waits for the
+# pipeline to say it is playing and then sets it. Another value, 0 to 12,
+# can be put in /data/bench/settings/mic-volume.
+rm -f /tmp/gst.log
+(
+	n=0
+	while [ $n -lt 60 ] && ! grep -q "set PLAYING" /tmp/gst.log 2> /dev/null; do
+		sleep 1
+		n=$((n + 1))
+	done
+	sleep 2
+	V=10
+	[ -s /data/bench/settings/mic-volume ] && V=$(cat /data/bench/settings/mic-volume)
+	case "$V" in [0-9]|1[0-2]) ;; *) V=10 ;; esac
+	/bench/mixer 1 2 $V > /tmp/mixer.log 2>&1
+) &
+# Where rtspserve says who is watching (for the light, native/ledd.c, and for
+# the control service): a directory in RAM that the unprivileged user owns.
+mkdir -p /tmp/state
+chown 9999:9999 /tmp/state
+chmod 755 /tmp/state
+/bench/gstrun 0 "$PIPE" NightVision override-state /data/bench/settings/night-vision /data/bench/settings/ir-fixed /data/bench/settings/ir-level /data/bench/settings/motion-sensitivity /tmp/state/motion 2> /tmp/gst.log | (
+	STREAM_STATE=/tmp/state/stream /bench/rtspserve 8554 /data/bench/rtsp.conf 9999 /bench/speak $HOLD 2> /tmp/rtsp.log
+	# rtspserve is no longer root and cannot end the pipeline: do it here
+	sleep 1
+	kill 0
+)
+sleep 5
