@@ -1,6 +1,6 @@
 # Network interfaces of the firmware
 
-This page describes what a converted camera offers on the network, as implemented in the firmware image `bench25` (control service API level 9):
+This page describes what a converted camera offers on the network, as implemented in the firmware image `bench28` (control service API level 12):
 
 - the **control service**, a small HTTP service on TCP port 8555 (`native/speakd.c`);
 - the **announcement** by multicast DNS (`native/mdnsd.c`);
@@ -10,7 +10,7 @@ This page describes what a converted camera offers on the network, as implemente
 
 Names like `bench20` are build numbers of the firmware image. They carry no other meaning.
 
-The Home Assistant integration that uses all of this is in a separate repository, `ha-cloud-cam-integration`.
+The Home Assistant integration that uses all of this is in a separate repository, [amazon-cloud-cam-integration](https://github.com/NuckOfChorris/amazon-cloud-cam-integration).
 
 ## Contents
 
@@ -648,6 +648,6 @@ The updater opens `boot_a` or `boot_b` and nothing else. The running slot, the b
 
 ### Known limits
 
-- There is no protection against installing an older signed image.
+- An image with a lower number than the running one is refused unless the camera's button was pressed in the last five minutes. Nothing else orders images.
 - The Home Assistant integration has the client side: an update file is uploaded in the integration's options and installed from a Firmware update entity. `tools/update_send.py` remains the reference implementation and the command-line route.
-- A new image in which Linux starts but none of our programs do cannot restart itself. The way out is the power plug: each power cycle costs the trial a start, and after the last one the old image is back. See [writeup.md](writeup.md#the-two-slot-bootloader).
+- A new image in which Linux starts but none of our programs do is restarted by a shell script after seven minutes, and one in which nothing takes over the hardware watchdog is reset after one minute (bootloader build 10). Either way the trial loses a start, and after the last one the old image is back. An update that falls back for this reason was not run as one sequence. See [writeup.md](writeup.md#the-two-slot-bootloader).

@@ -118,6 +118,8 @@ Then `build.sh bench`. A build takes about three minutes on a Pi 3B+.
 
 You need two builds: the **eighth** (prompt `bench8 # `; the scripts up to `apply_bench8.py`) for the NOR chip, and the **ninth** (prompt `boot9 # `) for the eMMC. Both are linked at 0x80020000.
 
+**Since this procedure was recorded**, the first camera's eMMC got a **tenth** build (`apply_bench10.py`, prompt `boot10 # `): the ninth with the hardware watchdog left armed for a minute across the jump to Linux. It was installed over the ninth by steps 6 to 10 below. Going straight from the eighth to the tenth on a new camera should work the same way and was not done.
+
 **GAP:** The builds were made one after another in a single working tree. Rebuilding the eighth or the ninth from a fresh copy of Amazon's source, by the patch or by the scripts, is not recorded as done. Check that the tree you build shows the expected prompt and the start-up line `BENCH: NOR chip is passed to the kernel as read-only` before you sign anything. If the signed files of the first camera were kept, reuse them instead.
 
 ### A4. Make the bootloader signing key and sign
@@ -430,7 +432,7 @@ On the first camera a deliberately failing trial was also run between steps 8 an
 
 Either:
 
-- **Claim it from Home Assistant.** Install the integration (`ha-cloud-cam-integration`). The camera is discovered with a "Claim" step. Press the camera's button briefly, then confirm in Home Assistant within five minutes. Home Assistant makes the login and keeps it.
+- **Claim it from Home Assistant.** Install the integration ([amazon-cloud-cam-integration](https://github.com/NuckOfChorris/amazon-cloud-cam-integration)). The camera is discovered with a "Claim" step. Press the camera's button briefly, then confirm in Home Assistant within five minutes. Home Assistant makes the login and keeps it.
 - **Set it by hand:** `python tools/stream_password.py --host <camera>`. It asks for a name and a password and stores only a hash on the camera, over SSH.
 
 **Check:** `rtsp://<user>:<password>@<camera>:8554/` plays in ffmpeg or VLC. `tools/mdns_find.py` lists the camera with `claimed=1`.
