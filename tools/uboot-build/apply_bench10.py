@@ -4,8 +4,9 @@ stays armed across the jump to Linux.
 
     python3 apply_bench10.py <dir holding bootable/>
 
-NOT INSTALLED ANYWHERE as this is written (30 Nov 2026). Writing a build to
-uboot_a or uboot_b needs the owner's word, each time.
+NOT INSTALLED ANYWHERE as this is written (30 Nov 2026): built, signed and
+run from RAM only. Writing a build to uboot_a or uboot_b needs the owner's
+word, each time.
 
 Why. Amazon's bootloader switches the watchdog off just before it jumps to
 the kernel ("If we don't it will be triggered when the kernel enables the
@@ -51,12 +52,15 @@ What follows from it:
   The minute leaves room for a slow start (a file system check after a power
   cut).
 
-To be shown before it is written anywhere, in this order: (a) from the
-running Linux, with the registers set as this build sets them and watchdogd
-started afterwards, the camera stays up (the hand-over itself); (b) the
-build started from RAM by the ninth build: Linux starts and stays up; (c)
-the same with an image whose init is kept from starting watchdogd: the
-camera restarts after a minute and the trial counts down.
+Shown on 30 Nov 2026, all without a write: (a) from the running Linux, with
+the registers set as this build sets them and watchdogd started ten seconds
+later, the camera stayed up (the hand-over itself); (b) the build started
+from RAM by the ninth build: Linux started and stayed up past the minute;
+(c) the same with a test image without watchdogd (tools/make_bootimg.py
+--no-watchdogd, started with bootm from RAM): the camera was reset 60 s
+after the jump and came back through the installed ninth build. Still to
+be shown, and only possible once it is in a bootloader slot: a trial that
+counts down because of such resets.
 """
 import sys
 

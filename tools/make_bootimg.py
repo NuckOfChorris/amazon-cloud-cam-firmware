@@ -212,6 +212,15 @@ if "--stream" in argv:
 trial_fail = "--trial-fail" in argv
 if trial_fail:
     argv.remove("--trial-fail")
+# --no-watchdogd (with --wifi): a TEST image for a bootloader that leaves the
+# hardware watchdog armed across the jump to Linux (the tenth build,
+# tools/uboot-build/apply_bench10.py): Android's watchdogd is not started, so
+# nothing in it ever opens /dev/watchdog. Started by such a bootloader it must
+# be restarted after a minute. Only ever to be started from RAM (bootm at the
+# bootloader's prompt); it is named "...w" and is not for a slot.
+no_watchdogd = "--no-watchdogd" in argv
+if no_watchdogd:
+    argv.remove("--no-watchdogd")
 wifi_dir = None
 if "--wifi" in argv:
     i = argv.index("--wifi")
@@ -219,7 +228,7 @@ if "--wifi" in argv:
     del argv[i:i + 2]
     stream_dir = wifi_dir
 src_path, out_path = argv[:2]
-NAME = (b"bench27x" if trial_fail else b"bench27") if wifi_dir else b"bench2" if stream_dir else b"bench1"
+NAME = (b"bench27x" if trial_fail else b"bench27w" if no_watchdogd else b"bench27") if wifi_dir else b"bench2" if stream_dir else b"bench1"
 
 d = open(src_path, "rb").read()
 if d[:8] != b"ANDROID!":
@@ -462,6 +471,12 @@ service wipe_userdata /system/bin/shipmode.sh --script /system/etc/wipe_userdata
 	group inet
 	disabled
 """)
+        if no_watchdogd:
+            # TEST image only (see --no-watchdogd above)
+            edit("init.mt7628.rc", """service watchdog /sbin/watchdogd 5 5
+	seclabel u:r:watchdogd:s0
+	class main
+""", "# TEST image (--no-watchdogd): Android's watchdogd is not started\n")
         edit("init.mt7628.rc", "# BENCH: our own stream (native/stream-init.sh).",
              """# BENCH: SSH for root, key login only (native/dropbear, started by
 # native/ssh-init.sh). The host key is made at the first start and kept in
