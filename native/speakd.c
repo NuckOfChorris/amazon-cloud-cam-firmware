@@ -8,7 +8,9 @@
  *          [<update file> <updater's status file>
  *          [<wifi request file> <wifid's status file>
  *          [<motion state file> [<picture state file>
- *          [<key frame file> [<clips directory>]]]]]]]]]]]]
+ *          [<key frame file> [<clips directory>
+ *          [<watchd's status file> [<stream starts file>
+ *          [<sound state file>]]]]]]]]]]]]]]]
  *
  *   GET  /info            {"id": "<twelve digits>", "name": "cloudcam-...",
  *                          "model": "PB04JL", "firmware": "bench14",
@@ -22,7 +24,14 @@
  *                         /light, /light-colour, /health, /time, and night,
  *                         light_level and motion_level in /status; api 8:
  *                         /motion-zones, /snapshot; api 9: /record,
- *                         /record-space, /clips)
+ *                         /record-space, /clips; api 10: /ssh, /watchdog,
+ *                         ssh, ssh_button, button_pressed and watchdog in
+ *                         /status, more in /health, and sound detection:
+ *                         the five /sound-... settings, sound_... in
+ *                         /status and sounds in /motion; api 11: the
+ *                         second stream: /second-stream, /second-size,
+ *                         /second-frame-rate, /second-bitrate, second_...
+ *                         in /status, rtsp_second_path here)
  *                         (id, name and firmware from the info file that the
  *                         Ethernet start-up script writes)
  *   POST /play            body: a WAV file (16-bit samples, one or two
@@ -39,13 +48,21 @@
  *                          "mirror": false, "bitrate": 3146,
  *                          "key_frame_distance": 30, "frame_rate": 30,
  *                          "privacy": false, "light": false,
- *                          "light_colour": "ffffff"}
+ *                          "light_colour": "ffffff", "record": false,
+ *                          "record_space": 200, "ssh": true,
+ *                          "ssh_button": false, "button_pressed": false,
+ *                          "watchdog": true}
  *                         viewers: how many clients are taking the stream
  *                         motion: null when the detector is not running
  *                         night: whether the picture is in night vision now
  *                         (null when the pipeline is not running)
  *                         light_level: the light sensor, lux (null without
  *                         a reading)
+ *                         ssh: the setting below. ssh_button: maintenance
+ *                         access is on for an hour because the button was
+ *                         pressed three times. button_pressed: the button
+ *                         was pressed in the last five minutes (the updater
+ *                         then accepts an older image, native/otad.c)
  *   GET  /flip, /mirror   on or off        the picture upside down, left to right
  *   GET  /bitrate         3146             kbit/s, 200 to 8000
  *   GET  /key-frame-distance   30          frames, 5 to 300
@@ -85,6 +102,34 @@
  *                         red. The speaker and this service go on working.
  *                         An update is refused meanwhile (409).
  *   GET  /light           off              the front light as a lamp
+ *   GET  /ssh             on               maintenance access: the SSH server
+ *                         for root (key login only) runs. Off: it is ended
+ *                         with its sessions, and runs only for an hour after
+ *                         three presses of the button (native/ssh-init.sh,
+ *                         native/keyd.c)
+ *   GET  /watchdog        on               the camera starts Wi-Fi, this
+ *                         service or itself again when the network, this
+ *                         service or the picture stays away (native/watchd.c)
+ *   GET  /second-stream   off              on: the video chip encodes the
+ *                         picture a second time, small, and the stream
+ *                         server offers it at rtsp://<camera>:<port>/sub
+ *                         (the path is "rtsp_second_path" in /info) with the
+ *                         same sound: for a detector or a dashboard that
+ *                         does not want 1080p. Switching it on or off
+ *                         restarts the stream (about ten seconds)
+ *   GET  /second-size     640x360          or 1280x720
+ *   GET  /second-frame-rate   5            a second, 1 to 15
+ *   GET  /second-bitrate  300              kbit/s, 100 to 2000
+ *                         These three are followed while it runs (native/gstrun.c)
+ *   GET  /sound-baby-cry, /sound-dog-bark, /sound-glass-break,
+ *        /sound-smoke-alarm, /sound-anomaly
+ *                         off              on: Amazon's sound detector (it
+ *                         is on the camera: Audio Analytic's) listens for
+ *                         this kind of sound. "anomaly" is its "something
+ *                         unusual" detector. With all five off the detector
+ *                         is not in the stream's pipeline at all. Every
+ *                         change of one of the five makes the stream start
+ *                         again (about ten seconds without picture)
  *   PUT  each of these    body: on or off, or the number. Followed within
  *                         a second or two (native/gstrun.c, native/ledd.c)
  *   GET  /light-colour    ffffff
@@ -92,12 +137,29 @@
  *                         brightness is in them: 400000 is a dim red
  *   GET  /health          {"uptime": 86400, "time": 1796000000,
  *                          "temperature": 57.0, "memory_free": 41000,
- *                          "tmp_used": 3, "clock_settable": true}
+ *                          "tmp_used": 3, "clock_settable": true,
+ *                          "slot": "a", "stream_starts": 1,
+ *                          "network": "up", "picture": "up",
+ *                          "wifi_restarts": 0, "service_restarts": 0,
+ *                          "logs_trimmed": 0, "restarts_in_a_row": 0,
+ *                          "watchdog_last": "nothing"}
  *                         uptime in seconds, time in seconds since 1970 by
  *                         the camera's clock, temperature in degrees Celsius
  *                         (the hotter of the board's two sensors),
  *                         memory_free in kB (free, buffers and cache),
- *                         tmp_used: per cent of the RAM disk in use
+ *                         tmp_used: per cent of the RAM disk in use.
+ *                         slot: the image slot that is running.
+ *                         stream_starts: how often the stream's pipeline was
+ *                         started since the camera was (1 is a quiet life;
+ *                         privacy off counts as a start). The rest is what
+ *                         watchd has seen and done (native/watchd.c):
+ *                         network up, down or unused (no Wi-Fi network is
+ *                         stored), picture up, down or private, how often
+ *                         it started Wi-Fi and this service again and cut
+ *                         a log back since the camera started, how many
+ *                         times in a row it has restarted the camera, and
+ *                         the last thing it did. null where watchd says
+ *                         nothing
  *   PUT  /time            body: seconds since 1970. Sets the camera's clock,
  *                         which starts in the past after every restart
  *   GET  /status-light    on
@@ -170,7 +232,8 @@
  *                         "received": ask GET /wifi until seq changes. 409
  *                         also while an earlier request is still waiting.
  *   GET  /motion          {"motion": true, "count": 7, "level": 40,
- *                          "sensitivity": 66}
+ *                          "sensitivity": 66, "sounds": {"baby_cry":
+ *                          {"heard": false, "count": 0}, ...}}
  *                         A small answer for asking often. motion: whether
  *                         something moves in the picture (held for ten
  *                         seconds after the last movement); null when the
@@ -181,6 +244,12 @@
  *                         seconds. The detector is Amazon's own, fed by the
  *                         video chip's analysis of each frame; gstrun
  *                         reports it (native/gstrun.c).
+ *                         sounds: for each kind of sound that is listened
+ *                         for, whether it is heard (held for ten seconds
+ *                         after its end) and how often it has begun since
+ *                         the stream did; null when the sound detector is
+ *                         not running (all five settings off, or no
+ *                         pipeline)
  *   GET  /motion-sensitivity   66
  *   PUT  /motion-sensitivity   body: a number 0 to 100 (0 off, 33 low, 66
  *                         medium, 100 high); followed within a second
@@ -266,6 +335,19 @@ static const char *motion_path = "/tmp/motion/state";	/* written by gstrun, in a
 static const char *picture_path = "/tmp/motion/picture";	/* written by gstrun, beside it */
 static const char *keyframe_path = "/tmp/state/keyframe";	/* written by rtspserve */
 static const char *clips_dir = "/data/bench/clips";	/* rtspserve's clips of motion */
+static const char *watch_status;	/* watchd's status file, or NULL */
+static const char *starts_path;	/* how often the pipeline was started (the stream script), or NULL */
+static const char *sound_path;	/* written by gstrun beside the motion state, or NULL */
+#define SOUND_STALE_S 8		/* gstrun writes the sound file every two seconds */
+/* the kinds of sound, as in native/gstrun.c: the setting's file, and the name in answers */
+static const struct sound_kind {
+	const char *file, *key;
+} sound_kinds[] = {
+	{ "sound-baby-cry", "baby_cry" },     { "sound-dog-bark", "dog_bark" },
+	{ "sound-glass-break", "glass_break" }, { "sound-smoke-alarm", "smoke_alarm" },
+	{ "sound-anomaly", "anomaly" },
+};
+#define SOUND_KINDS (sizeof(sound_kinds) / sizeof(sound_kinds[0]))
 #define CLIPS_LIST_MAX 1000	/* clips in one answer */
 #define CLIP_STEM_MAX 32	/* "<ten digits>-<frames>-<milliseconds>" */
 #define CLIP_SEND_SECONDS 20	/* a download that does not move for this long is given up */
@@ -302,6 +384,16 @@ static const struct setting {
 	{ "/light", "light", 0, 1, 0, 1 },
 	{ "/record", "record", 0, 1, 0, 1 },		/* followed by native/rtspserve.c */
 	{ "/record-space", "record-space", 20, 400, 200, 0 },	/* megabytes for its clips */
+	{ "/sound-baby-cry", "sound-baby-cry", 0, 1, 0, 1 },	/* the five: followed by native/gstrun.c */
+	{ "/sound-dog-bark", "sound-dog-bark", 0, 1, 0, 1 },
+	{ "/sound-glass-break", "sound-glass-break", 0, 1, 0, 1 },
+	{ "/sound-smoke-alarm", "sound-smoke-alarm", 0, 1, 0, 1 },
+	{ "/sound-anomaly", "sound-anomaly", 0, 1, 0, 1 },
+	{ "/ssh", "ssh", 0, 1, 1, 1 },			/* followed by native/ssh-init.sh */
+	{ "/second-stream", "second-stream", 0, 1, 0, 1 },	/* the three: followed by native/gstrun.c */
+	{ "/second-frame-rate", "second-frame-rate", 1, 15, 5, 0 },
+	{ "/second-bitrate", "second-bitrate", 100, 2000, 300, 0 },	/* kbit/s */
+	{ "/watchdog", "watchdog", 0, 1, 1, 1 },	/* followed by native/watchd.c */
 };
 #define SETTINGS (sizeof(settings) / sizeof(settings[0]))
 static unsigned char box_pk[32], box_sk[32];	/* made at every start, for /claim */
@@ -521,6 +613,18 @@ static int write_volume(int v)
 }
 
 static const char *const night_names[3] = { "auto", "day", "night" };
+/* The second stream's two sizes; the setting "second-size" holds the lines. */
+#define SECOND_PATH "/sub"		/* as in native/rtspserve.c */
+#define SECOND_SMALL 360
+#define SECOND_LARGE 720
+#define SECOND_SMALL_NAME "640x360"
+#define SECOND_LARGE_NAME "1280x720"
+
+static const char *second_size(void)
+{
+	return read_setting("second-size", SECOND_SMALL, SECOND_LARGE) == SECOND_LARGE ? SECOND_LARGE_NAME :
+										       SECOND_SMALL_NAME;
+}
 
 /* The microphone volume on the video chip's sound card. The card is only
  * there while the stream's pipeline runs; the stream script sets the stored
@@ -645,6 +749,50 @@ static int motion_now(int *count, int *level)
 	if (*level < 0)
 		*level = 0;
 	return on;
+}
+
+/* What gstrun's sound file says, as the value of "sounds" in a JSON answer:
+ * the kinds that are listened for, each with whether it is heard and how
+ * often it has begun; "null" when the detector is not running (no file, or
+ * one that has grown old, or privacy). */
+static void sounds_now(char *out, size_t outsz)
+{
+	char text[600] = "", line[40], *v;
+	struct stat st;
+	size_t i, used = 0;
+	ssize_t n;
+	int fd, any = 0;
+
+	snprintf(out, outsz, "null");
+	if (!sound_path || setting_value("privacy"))
+		return;
+	fd = open(sound_path, O_RDONLY | O_NOFOLLOW);
+	if (fd < 0)
+		return;
+	n = fstat(fd, &st) == 0 && time(NULL) - st.st_mtime <= SOUND_STALE_S ? read(fd, text + 1, sizeof(text) - 2) : -1;
+	close(fd);
+	if (n <= 0)
+		return;
+	text[0] = '\n';		/* so that every key can be looked for behind a line end */
+	text[n + 1] = 0;
+	used = snprintf(out, outsz, "{");
+	for (i = 0; i < SOUND_KINDS && used < outsz - 80; i++) {
+		int heard, count = 0;
+
+		if (!setting_value(sound_kinds[i].file))
+			continue;
+		snprintf(line, sizeof(line), "\n%s=", sound_kinds[i].key);
+		v = strstr(text, line);
+		heard = v && v[strlen(line)] == '1';
+		snprintf(line, sizeof(line), "\n%s_count=", sound_kinds[i].key);
+		v = strstr(text, line);
+		if (v)
+			count = atoi(v + strlen(line));
+		used += snprintf(out + used, outsz - used, "%s\"%s\": {\"heard\": %s, \"count\": %d}", any ? ", " : "",
+				 sound_kinds[i].key, heard ? "true" : "false", count < 0 ? 0 : count);
+		any = 1;
+	}
+	snprintf(out + used, outsz - used, "}");
 }
 
 /* What gstrun's picture file says: the night vision element's state and the
@@ -830,9 +978,32 @@ static void snapshot(int fd)
 	}
 }
 
+static void text_value(const char *text, const char *key, char *out, size_t outsz);
+
+/* One of watchd's values for a JSON answer: a number as it is, a word in
+ * quotes, null when there is none. */
+static void watch_json(const char *text, const char *key, int number, char *out, size_t outsz)
+{
+	char v[170];
+	size_t i;
+
+	text_value(text, key, v, sizeof(v));
+	for (i = 0; number && v[i]; i++)
+		if (v[i] < '0' || v[i] > '9')
+			v[0] = 0;
+	if (!v[0] || (number && strlen(v) > 9))
+		snprintf(out, outsz, "null");
+	else if (number)
+		snprintf(out, outsz, "%s", v);
+	else
+		snprintf(out, outsz, "\"%s\"", v);
+}
+
 /* GET /health: how the camera itself is. */
 static void health_report(int fd)
 {
+	char watch[700] = "", slot[8] = "null", starts[16] = "null";
+	char network[24], picture[24], wifi_restarts[16], service_restarts[16], trimmed[16], row[16], wlast[180];
 	char line[96], temperature[32] = "null", path[64];
 	long uptime = number_in("/proc/uptime"), free_kb = 0, v, hottest = -1;
 	struct statvfs tmp;
@@ -856,10 +1027,42 @@ static void health_report(int fd)
 		snprintf(temperature, sizeof(temperature), "%ld.%ld", hottest / 1000, hottest % 1000 / 100);
 	if (statvfs("/tmp", &tmp) == 0 && tmp.f_blocks)
 		tmp_used = (int)(100 - tmp.f_bavail * 100ULL / tmp.f_blocks);
+	if (starts_path) {
+		v = number_in(starts_path);
+		if (v >= 0 && v < 1000000000)
+			snprintf(starts, sizeof(starts), "%ld", v);
+	}
+	if (watch_status) {
+		int wfd = open(watch_status, O_RDONLY | O_NOFOLLOW);
+		ssize_t n = wfd >= 0 ? read(wfd, watch, sizeof(watch) - 1) : -1;
+
+		if (wfd >= 0)
+			close(wfd);
+		watch[n > 0 ? n : 0] = 0;
+	}
+	watch_json(watch, "network", 0, network, sizeof(network));
+	watch_json(watch, "picture", 0, picture, sizeof(picture));
+	watch_json(watch, "wifi_restarts", 1, wifi_restarts, sizeof(wifi_restarts));
+	watch_json(watch, "service_restarts", 1, service_restarts, sizeof(service_restarts));
+	watch_json(watch, "logs_trimmed", 1, trimmed, sizeof(trimmed));
+	watch_json(watch, "restarts_in_a_row", 1, row, sizeof(row));
+	watch_json(watch, "last", 0, wlast, sizeof(wlast));
+	/* which image slot is running: watchd reads it from the kernel's command
+	 * line, which this user may not */
+	{
+		char v[8];
+
+		text_value(watch, "slot", v, sizeof(v));
+		if ((v[0] == 'a' || v[0] == 'b') && !v[1])
+			snprintf(slot, sizeof(slot), "\"%c\"", v[0]);
+	}
 	respond(fd, "200 OK", "",
 		"{\"uptime\": %ld, \"time\": %ld, \"temperature\": %s, \"memory_free\": %ld, \"tmp_used\": %d, "
-		"\"clock_settable\": %s}\n",
-		uptime, (long)time(NULL), temperature, free_kb, tmp_used, clock_ours ? "true" : "false");
+		"\"clock_settable\": %s, \"slot\": %s, \"stream_starts\": %s, \"network\": %s, \"picture\": %s, "
+		"\"wifi_restarts\": %s, \"service_restarts\": %s, \"logs_trimmed\": %s, \"restarts_in_a_row\": %s, "
+		"\"watchdog_last\": %s}\n",
+		uptime, (long)time(NULL), temperature, free_kb, tmp_used, clock_ours ? "true" : "false", slot, starts,
+		network, picture, wifi_restarts, service_restarts, trimmed, row, wlast);
 }
 
 /* The camera has no clock that keeps time across a restart and asks no time
@@ -1602,7 +1805,12 @@ static void serve(int fd)
 				"\"night\": %s, \"light_level\": %s, "
 				"\"flip\": %s, \"mirror\": %s, \"bitrate\": %d, \"key_frame_distance\": %d, \"frame_rate\": %d, "
 				"\"privacy\": %s, \"light\": %s, \"light_colour\": \"%06x\", "
-				"\"record\": %s, \"record_space\": %d}\n",
+				"\"record\": %s, \"record_space\": %d, "
+				"\"ssh\": %s, \"ssh_button\": %s, \"button_pressed\": %s, \"watchdog\": %s, "
+				"\"sound_baby_cry\": %s, \"sound_dog_bark\": %s, \"sound_glass_break\": %s, "
+				"\"sound_smoke_alarm\": %s, \"sound_anomaly\": %s, "
+				"\"second_stream\": %s, \"second_size\": \"%s\", \"second_frame_rate\": %d, "
+				"\"second_bitrate\": %d}\n",
 				playing() ? "true" : "false", read_volume(), read_setting("mic-volume", 10, 12),
 				night_names[read_setting("night-vision", 0, 2)], viewers(),
 				read_setting("status-light", 1, 1) ? "true" : "false",
@@ -1614,7 +1822,16 @@ static void serve(int fd)
 				setting_value("bitrate"), setting_value("key-frame-distance"), setting_value("frame-rate"),
 				setting_value("privacy") ? "true" : "false", setting_value("light") ? "true" : "false",
 				(unsigned)read_setting("light-colour", LIGHT_COLOUR_DEFAULT, LIGHT_COLOUR_MAX),
-				setting_value("record") ? "true" : "false", setting_value("record-space"));
+				setting_value("record") ? "true" : "false", setting_value("record-space"),
+				setting_value("ssh") ? "true" : "false", keyd_flag("ssh") ? "true" : "false",
+				keyd_flag("pressed") ? "true" : "false", setting_value("watchdog") ? "true" : "false",
+				setting_value("sound-baby-cry") ? "true" : "false",
+				setting_value("sound-dog-bark") ? "true" : "false",
+				setting_value("sound-glass-break") ? "true" : "false",
+				setting_value("sound-smoke-alarm") ? "true" : "false",
+				setting_value("sound-anomaly") ? "true" : "false",
+				setting_value("second-stream") ? "true" : "false", second_size(),
+				setting_value("second-frame-rate"), setting_value("second-bitrate"));
 		} else if (!strcmp(path, "/motion-zones") && !strcmp(method, "GET")) {
 			char zones[ZONES_TEXT_MAX + 1];
 
@@ -1679,10 +1896,13 @@ static void serve(int fd)
 				respond(fd, "200 OK", "", "%02x%02x%02x\n", rgb[0], rgb[1], rgb[2]);
 		} else if (!strcmp(path, "/motion") && !strcmp(method, "GET")) {
 			int count, level, moving = motion_now(&count, &level);
+			char sounds[500];
 
-			respond(fd, "200 OK", "", "{\"motion\": %s, \"count\": %d, \"level\": %d, \"sensitivity\": %d}\n",
+			sounds_now(sounds, sizeof(sounds));
+			respond(fd, "200 OK", "",
+				"{\"motion\": %s, \"count\": %d, \"level\": %d, \"sensitivity\": %d, \"sounds\": %s}\n",
 				moving < 0 ? "null" : moving ? "true" : "false", count, level,
-				read_setting("motion-sensitivity", MOTION_SENSITIVITY_DEFAULT, 100));
+				read_setting("motion-sensitivity", MOTION_SENSITIVITY_DEFAULT, 100), sounds);
 		} else if (!strcmp(path, "/motion-sensitivity") && !strcmp(method, "GET")) {
 			respond(fd, "200 OK", "", "%d\n", read_setting("motion-sensitivity", MOTION_SENSITIVITY_DEFAULT, 100));
 		} else if (!strcmp(path, "/motion-sensitivity") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
@@ -1770,7 +1990,7 @@ static void serve(int fd)
 			info_value("firmware", fw, sizeof(fw));
 			respond(fd, "200 OK", "",
 				"{\"id\": \"%s\", \"name\": \"%s\", \"model\": \"PB04JL\", \"firmware\": \"%s\", "
-				"\"rtsp_port\": %d, \"api\": %d}\n",
+				"\"rtsp_port\": %d, \"rtsp_second_path\": \"" SECOND_PATH "\", \"api\": %d}\n",
 				id, name, fw, rtsp_port, CONTROL_API);
 		} else if (!strcmp(path, "/speaker-volume") && !strcmp(method, "GET")) {
 			respond(fd, "200 OK", "", "%d\n", read_volume());
@@ -1796,6 +2016,17 @@ static void serve(int fd)
 				apply_mic_volume(v);
 				respond(fd, "200 OK", "", "%d\n", v);
 			}
+		} else if (!strcmp(path, "/second-size") && !strcmp(method, "GET")) {
+			respond(fd, "200 OK", "", "%s\n", second_size());
+		} else if (!strcmp(path, "/second-size") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
+			int v = word_is(body, SECOND_SMALL_NAME) ? SECOND_SMALL : word_is(body, SECOND_LARGE_NAME) ? SECOND_LARGE : -1;
+
+			if (v < 0)
+				respond(fd, "400 Bad Request", "", "{\"error\": \"" SECOND_SMALL_NAME " or " SECOND_LARGE_NAME "\"}\n");
+			else if (write_setting("second-size", v) < 0)
+				respond(fd, "500 Internal Server Error", "", "{\"error\": \"could not store it\"}\n");
+			else
+				respond(fd, "200 OK", "", "%s\n", second_size());
 		} else if (!strcmp(path, "/night-vision") && !strcmp(method, "GET")) {
 			respond(fd, "200 OK", "", "%s\n", night_names[read_setting("night-vision", 0, 2)]);
 		} else if (!strcmp(path, "/night-vision") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {
@@ -1891,6 +2122,12 @@ int main(int argc, char **argv)
 		keyframe_path = argv[16];
 	if (argc > 17 && strlen(argv[17]) < 200)
 		clips_dir = argv[17];
+	if (argc > 18)
+		watch_status = argv[18];
+	if (argc > 19)
+		starts_path = argv[19];
+	if (argc > 20)
+		sound_path = argv[20];
 	crypto_box_keypair(box_pk, box_sk);
 	md5_self_test("speakd");
 	signal(SIGPIPE, SIG_IGN);

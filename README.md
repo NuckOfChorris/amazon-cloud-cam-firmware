@@ -11,6 +11,9 @@ This repository is everything that was written to bring one back as a **local-on
 | | |
 |---|---|
 | Video | 1920x1080 H.264 at up to 30 frames a second from the camera's own video chip, as RTSP with a login |
+| Second stream | The same view at 640x360 or 1280x720 and a few frames a second, at its own RTSP path, for object detection or a dashboard |
+| Sounds | Amazon's own detector, already on the camera: baby cry, dog bark, glass break, smoke alarm, anything unusual (tested with a recording only) |
+| Self-recovery | The camera restarts Wi-Fi, its services or itself when the network, the control service or the picture stays away |
 | Sound | Microphone as an Opus track in the stream; speaker for sound files and text-to-speech; two-way talk with echo cancelling |
 | Night vision | Automatic, or forced day or night; infrared brightness can be held at a level (0 keeps the LEDs off, for use behind glass) |
 | Motion | Amazon's own detector, already on the camera, fed by the video chip's per-frame analysis: no video is decoded. Zones to ignore, a sensitivity setting |

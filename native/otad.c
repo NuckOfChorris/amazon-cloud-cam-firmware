@@ -33,6 +33,17 @@
  *      its header says, and a kernel command line that does not mention the
  *      NOR chip's partitions (the hard rule of this project). The bootloader
  *      checks all of this again at every start, and the image's own SHA-1.
+ *   3a. NO GOING BACK without somebody at the camera. An image's name is
+ *      "bench" and a number ("bench26"; letters may follow), and the name is
+ *      inside what is signed. An update whose number is lower than that of
+ *      the image that is running (<version file>) is refused, so that an
+ *      old image with a known fault cannot be put back by somebody who has
+ *      the login and an old update file. Unless the button on the camera was
+ *      pressed in the last five minutes: keyd (native/keyd.c) keeps the file
+ *      /tmp/keyd/pressed for that long ($OTAD_PRESSED names another, for
+ *      tests). The same number is always accepted. The return to the image
+ *      before, when a trial fails, is not an installation and not touched
+ *      by this.
  *   4. asks slotctl which slot is running; refuses unless that slot is
  *      marked successful (an image still on trial is not something to fall
  *      back to)
@@ -118,6 +129,7 @@ _Static_assert(sizeof(update_key) == crypto_sign_PUBLICKEYBYTES, "the update key
 static const char *incoming, *status_dir, *slotctl, *device_pattern, *restart_command, *record_file, *version_file;
 static uid_t owner;
 static int test_files;
+static const char *pressed_file = "/tmp/keyd/pressed";	/* keyd's: the button was pressed a moment ago */
 static char in_hand[BOOT_NAME_LEN + 1];	/* the name of the update being handled, or "" */
 static char last_name[BOOT_NAME_LEN + 1], last_result[16];
 static int last_slot = -1;
@@ -273,6 +285,28 @@ static void first_line(const char *path, char *out, size_t outsz)
 		out[0] = 0;
 	fclose(f);
 	out[strcspn(out, "\r\n")] = 0;
+}
+
+/* The number in an image's name ("bench26x": 26), or -1 when there is none. */
+static long build_of(const char *name)
+{
+	long v = 0;
+	int i;
+
+	if (strncmp(name, "bench", 5) || name[5] < '0' || name[5] > '9')
+		return -1;
+	for (i = 5; name[i] >= '0' && name[i] <= '9' && i < 5 + 6; i++)
+		v = v * 10 + (name[i] - '0');
+	return v;
+}
+
+/* Was the button pressed a moment ago? keyd's mark: a plain file of root's
+ * (of ours, in a test). */
+static int pressed(void)
+{
+	struct stat st;
+
+	return lstat(pressed_file, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid();
 }
 
 /* What became of the last update that was installed: read our note of it
@@ -607,6 +641,27 @@ static void handle(void)
 		set_status("refused", "%s", why);
 		goto out;
 	}
+	/* step 3a */
+	{
+		char running[40];
+		long have, offered = build_of(in_hand);
+
+		first_line(version_file, running, sizeof(running));
+		clean(running);
+		have = build_of(running);
+		/* (an image that is running without a number in its name compares
+		 * with nothing: there is none such outside the tests) */
+		if (have >= 0 && offered < have) {
+			if (!pressed()) {
+				set_status("refused", "%s is older than the firmware that is running (%s). To go back all the "
+					   "same, press the button on the camera once and send it again within five minutes",
+					   in_hand, running);
+				goto out;
+			}
+			fprintf(stderr, "otad: %s is older than %s, which is running: accepted, the button was pressed\n",
+				in_hand, running);
+		}
+	}
 	/* step 4 */
 	if (ask_slots(&s) || s.running < 0) {
 		set_status("failed", "the slot record could not be read");
@@ -673,6 +728,8 @@ int main(int argc, char **argv)
 	record_file = argv[7];
 	version_file = argv[8];
 	test_files = argc == 10;
+	if (getenv("OTAD_PRESSED"))
+		pressed_file = getenv("OTAD_PRESSED");
 	mark = strstr(device_pattern, "%c");
 	for (i = 0; i < sizeof(update_key); i++)
 		if (update_key[i])
@@ -692,7 +749,7 @@ int main(int argc, char **argv)
 	}
 	snprintf(path, sizeof(path), "%s/log", status_dir);
 	unlink(path);
-	if (!freopen(path, "w", stderr))
+	if (!freopen(path, "a", stderr))	/* appended: watchd cuts a log that grows */
 		return 1;
 	setvbuf(stderr, NULL, _IOLBF, 0);
 	/* the place where the control service puts an update down: made here,

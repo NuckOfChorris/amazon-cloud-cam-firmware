@@ -85,7 +85,8 @@ log = open(f"{T}/speakd.log", "w")
 server = subprocess.Popen(
     [SPEAKD, str(PORT), f"{T}/test.conf", "0", "/bin/true", f"{T}/settings", f"{T}/unit.info", "18554",
      f"{T}/state/stream", f"{T}/keyd", f"{T}/update-in", f"{T}/no-updater", f"{T}/wifi-request", f"{T}/no-wifid",
-     f"{T}/motion/state", f"{T}/motion/picture", f"{T}/state/keyframe"], stderr=log)
+     f"{T}/motion/state", f"{T}/motion/picture", f"{T}/state/keyframe", f"{T}/clips", f"{T}/watchd-status",
+     f"{T}/stream-starts", f"{T}/motion/sound"], stderr=log)
 try:
     time.sleep(1)
     code, text = call("GET", "/info")
@@ -104,7 +105,10 @@ try:
     check("nothing was stored by asking", os.listdir(f"{T}/settings") == [], str(os.listdir(f"{T}/settings")))
 
     # the switches
-    for path, name in (("/flip", "flip"), ("/mirror", "mirror"), ("/privacy", "privacy"), ("/light", "light")):
+    for path, name in (("/flip", "flip"), ("/mirror", "mirror"), ("/privacy", "privacy"), ("/light", "light"),
+                       ("/sound-baby-cry", "sound-baby-cry"), ("/sound-dog-bark", "sound-dog-bark"),
+                       ("/sound-glass-break", "sound-glass-break"), ("/sound-smoke-alarm", "sound-smoke-alarm"),
+                       ("/sound-anomaly", "sound-anomaly")):
         check(f"{path}: off to begin with", call("GET", path) == (200, "off"))
         check(f"{path}: on is stored", call("PUT", path, "on") == (200, "on") and stored(name) == "1", str(stored(name)))
         check(f"{path}: reads back on", call("GET", path) == (200, "on"))
@@ -114,6 +118,30 @@ try:
         check(f"{path}: off is stored", call("POST", path, "off\n") == (200, "off") and stored(name) == "0")
         check(f"{path}: without a login: 401", call("PUT", path, "on", login=False)[0] == 401 and stored(name) == "0")
         check(f"{path}: with a wrong password: 401", call("PUT", path, "on", password=PW + "x")[0] == 401)
+
+    # the switches that are on to begin with (api 10)
+    s = status()
+    check("status: ssh and watchdog on to begin with, no button pressed",
+          (s.get("ssh"), s.get("watchdog"), s.get("ssh_button"), s.get("button_pressed")) == (True, True, False, False),
+          str(s))
+    for path, name in (("/ssh", "ssh"), ("/watchdog", "watchdog")):
+        check(f"{path}: on to begin with, and nothing stored", call("GET", path) == (200, "on") and stored(name) is None)
+        check(f"{path}: off is stored", call("PUT", path, "off") == (200, "off") and stored(name) == "0", str(stored(name)))
+        check(f"{path}: the status says off", status().get(name) is False)
+        for bad in ("no", "0", "", "offf"):
+            code, text = call("PUT", path, bad)
+            check(f"{path}: {bad!r} is refused and changes nothing", code == 400 and stored(name) == "0", f"{code} {text}")
+        check(f"{path}: without a login: 401", call("PUT", path, "on", login=False)[0] == 401 and stored(name) == "0")
+        check(f"{path}: on is stored", call("PUT", path, "on") == (200, "on") and stored(name) == "1")
+        os.remove(f"{T}/settings/{name}")
+    os.makedirs(f"{T}/keyd", exist_ok=True)
+    open(f"{T}/keyd/pressed", "w").close()
+    open(f"{T}/keyd/ssh", "w").close()
+    s = status()
+    check("status: keyd's marks 'pressed' and 'ssh' are reported", s.get("button_pressed") is True and
+          s.get("ssh_button") is True and s.get("ssh") is True, str(s))
+    os.remove(f"{T}/keyd/pressed")
+    os.remove(f"{T}/keyd/ssh")
 
     # the numbers
     for path, name, low, high, start in (("/bitrate", "bitrate", 200, 8000, 3146),
@@ -174,11 +202,111 @@ try:
     s = status()
     check("the motion level is in the status", s.get("motion") is True and s.get("motion_level") == 41, str(s))
 
+    # the second stream (api 11)
+    s = status()
+    check("status: the second stream off, 640x360, 5 a second, 300 kbit/s to begin with",
+          (s.get("second_stream"), s.get("second_size"), s.get("second_frame_rate"), s.get("second_bitrate")) ==
+          (False, "640x360", 5, 300), str(s))
+    check("info names the second stream's path", info.get("rtsp_second_path") == "/sub", str(info))
+    check("/second-stream: on is stored", call("PUT", "/second-stream", "on") == (200, "on") and
+          stored("second-stream") == "1" and status().get("second_stream") is True)
+    check("/second-stream: off is stored", call("PUT", "/second-stream", "off") == (200, "off") and
+          stored("second-stream") == "0")
+    check("/second-size: 640x360 to begin with", call("GET", "/second-size") == (200, "640x360"))
+    check("/second-size: 1280x720 is stored as its lines", call("PUT", "/second-size", "1280x720") == (200, "1280x720") and
+          stored("second-size") == "720" and status().get("second_size") == "1280x720", str(stored("second-size")))
+    for bad in ("1920x1080", "720", "", "640x360x", "640 x 360"):
+        code, text = call("PUT", "/second-size", bad)
+        check(f"/second-size: {bad!r} is refused and changes nothing", code == 400 and stored("second-size") == "720",
+              f"{code} {text}")
+    check("/second-size: back to 640x360", call("PUT", "/second-size", "640x360\n") == (200, "640x360") and
+          stored("second-size") == "360")
+    open(f"{T}/settings/second-size", "w").write("500\n")
+    check("/second-size: a stored number that is neither reads as 640x360", call("GET", "/second-size") == (200, "640x360"))
+    for path, name, low, high, start in (("/second-frame-rate", "second-frame-rate", 1, 15, 5),
+                                         ("/second-bitrate", "second-bitrate", 100, 2000, 300)):
+        check(f"{path}: {start} to begin with", call("GET", path) == (200, str(start)))
+        for good in (low, high):
+            check(f"{path}: {good} is stored", call("PUT", path, str(good)) == (200, str(good)) and stored(name) == str(good))
+        for bad in (str(low - 1), str(high + 1), "abc", ""):
+            code, text = call("PUT", path, bad)
+            check(f"{path}: {bad!r} is refused and changes nothing", code == 400 and stored(name) == str(high), f"{code} {text}")
+        check(f"{path}: without a login: 401", call("PUT", path, str(low), login=False)[0] == 401)
+    for name in ("second-stream", "second-size", "second-frame-rate", "second-bitrate"):
+        os.remove(f"{T}/settings/{name}")
+
+    # sounds
+    def motion():
+        code, text = call("GET", "/motion")
+        return json.loads(text) if code == 200 else {"error": f"{code} {text}"}
+
+    s = status()
+    check("status: the five kinds of sound, all off",
+          [s.get(k) for k in ("sound_baby_cry", "sound_dog_bark", "sound_glass_break", "sound_smoke_alarm",
+                              "sound_anomaly")] == [False] * 5, str(s))
+    check("motion: no sound file, so 'sounds' is null", motion().get("sounds", 0) is None, str(motion()))
+    sound_file = ("anomaly=0\nanomaly_count=4\nbaby_cry=1\nbaby_cry_count=2\ndog_bark=0\ndog_bark_count=0\n"
+                  "glass_break=0\nglass_break_count=0\nsmoke_alarm=1\nsmoke_alarm_count=7\n")
+    open(f"{T}/motion/sound", "w").write(sound_file)
+    check("motion: a sound file but no kind switched on: an empty list", motion().get("sounds") == {}, str(motion()))
+    call("PUT", "/sound-smoke-alarm", "on")
+    call("PUT", "/sound-dog-bark", "on")
+    check("motion: only the kinds that are switched on are reported, with 'heard' and the count",
+          motion().get("sounds") == {"dog_bark": {"heard": False, "count": 0}, "smoke_alarm": {"heard": True, "count": 7}},
+          str(motion()))
+    check("status: says which kinds are on", status().get("sound_smoke_alarm") is True and
+          status().get("sound_dog_bark") is True and status().get("sound_baby_cry") is False)
+    open(f"{T}/motion/sound", "w").write("smoke_alarm=1x\nsmoke_alarm_count=-3\nrubbish\n\x00\xff")
+    m = motion()
+    check("motion: a spoiled sound file still gives JSON", m.get("sounds") == {
+        "dog_bark": {"heard": False, "count": 0}, "smoke_alarm": {"heard": True, "count": 0}}, str(m))
+    open(f"{T}/motion/sound", "w").write(sound_file)
+    call("PUT", "/privacy", "on")
+    check("motion: with privacy on, 'sounds' is null at once", motion().get("sounds", 0) is None, str(motion()))
+    call("PUT", "/privacy", "off")
+    old = time.time() - 60
+    os.utime(f"{T}/motion/sound", (old, old))
+    check("motion: a sound file a minute old: null", motion().get("sounds", 0) is None, str(motion()))
+    os.remove(f"{T}/motion/sound")
+    call("PUT", "/sound-smoke-alarm", "off")
+    call("PUT", "/sound-dog-bark", "off")
+    for name in ("sound-smoke-alarm", "sound-dog-bark", "privacy"):
+        os.remove(f"{T}/settings/{name}")
+
     # health
     code, text = call("GET", "/health")
     h = json.loads(text) if code == 200 else {}
-    check("health answers", code == 200 and set(h) == {"uptime", "time", "temperature", "memory_free", "tmp_used",
-                                                        "clock_settable"}, text)
+    check("health answers", code == 200 and set(h) == {
+        "uptime", "time", "temperature", "memory_free", "tmp_used", "clock_settable", "slot", "stream_starts", "network",
+        "picture", "wifi_restarts", "service_restarts", "logs_trimmed", "restarts_in_a_row", "watchdog_last"}, text)
+    check("health: without watchd's file and the starts file, their values are null",
+          all(h.get(k, 0) is None for k in ("stream_starts", "network", "picture", "wifi_restarts", "service_restarts",
+                                            "logs_trimmed", "restarts_in_a_row", "watchdog_last")), text)
+    open(f"{T}/stream-starts", "w").write("3\n")
+    open(f"{T}/watchd-status", "w").write(
+        "watchdog=on\nnetwork=unused\nservice=up\npicture=up\nwifi_restarts=2\nservice_restarts=1\nlogs_trimmed=4\n"
+        "restarts_in_a_row=0\nlast=no network address for 301 s: starting Wi-Fi again\nslot=b\nseq=77\n")
+    code, text = call("GET", "/health")
+    h = json.loads(text) if code == 200 else {}
+    check("health: watchd's values and the pipeline's starts are passed on",
+          (h.get("stream_starts"), h.get("network"), h.get("picture"), h.get("wifi_restarts"), h.get("service_restarts"),
+           h.get("logs_trimmed"), h.get("restarts_in_a_row"), h.get("slot")) == (3, "unused", "up", 2, 1, 4, 0, "b") and
+          h.get("watchdog_last", "").startswith("no network address"), text)
+    open(f"{T}/watchd-status", "w").write(
+        'watchdog=on\nnetwork=u"p\npicture=\\x\nwifi_restarts=12x\nservice_restarts=99999999999\nlogs_trimmed=-1\n'
+        'last=a "quoted" thing\x01\nslot=c\n')
+    open(f"{T}/stream-starts", "w").write("rubbish\n")
+    code, text = call("GET", "/health")
+    try:
+        h = json.loads(text)
+    except ValueError:
+        h = None
+    check("health: a spoiled status file still gives JSON, numbers that are none become null",
+          code == 200 and h is not None and h.get("wifi_restarts", 0) is None and h.get("service_restarts", 0) is None and
+          h.get("logs_trimmed", 0) is None and h.get("stream_starts", 0) is None and '"' not in h.get("network", '"') and
+          h.get("slot", 0) is None, text)
+    os.remove(f"{T}/watchd-status")
+    os.remove(f"{T}/stream-starts")
     check("health: uptime, time, memory and the RAM disk make sense",
           h.get("uptime", 0) > 0 and abs(h.get("time", 0) - time.time()) < 5 and h.get("memory_free", 0) > 1000 and
           0 <= h.get("tmp_used", -1) <= 100, text)

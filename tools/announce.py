@@ -27,6 +27,12 @@ microphone volume and the day/night choice.
     python announce.py <credentials file> <host> clips                       (the list)
     python announce.py <credentials file> <host> clip <name> <file.h264>     (fetch one)
     python announce.py <credentials file> <host> clip-delete <name>
+    python announce.py <credentials file> <host> second-stream [on|off]      (a second, small picture at rtsp://<camera>:8554/sub)
+    python announce.py <credentials file> <host> second-size [640x360|1280x720] | second-frame-rate [1-15] | second-bitrate [kbit/s]
+    python announce.py <credentials file> <host> ssh [on|off]                (maintenance access: the SSH server)
+    python announce.py <credentials file> <host> watchdog [on|off]           (the camera restarts what stays away)
+    python announce.py <credentials file> <host> sound-baby-cry|sound-dog-bark|sound-glass-break|sound-smoke-alarm|sound-anomaly [on|off]
+                                                                             (what the sound detector listens for; "motion" shows what it hears)
 
 The credentials file has the two lines the owner keeps in his backup folder
 ("username: ..." and "password: ..."); the password is used for the HTTP
@@ -121,7 +127,9 @@ elif action == "time":
     status, text = call("PUT", "/time", str(int(time.time()) if rest[0] == "now" else rest[0]).encode())
 elif action in ("mic-volume", "night-vision", "status-light", "ir-fixed", "ir-level", "motion-sensitivity", "flip",
                 "mirror", "privacy", "light", "bitrate", "key-frame-distance", "frame-rate", "light-colour", "record",
-                "record-space"):
+                "record-space", "ssh", "watchdog", "sound-baby-cry", "sound-dog-bark", "sound-glass-break",
+                "sound-smoke-alarm", "sound-anomaly", "second-stream", "second-size", "second-frame-rate",
+                "second-bitrate"):
     status, text = call("PUT", "/" + action, rest[0].encode()) if rest else call("GET", "/" + action)
 else:
     sys.exit("unknown action")

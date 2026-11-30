@@ -5,6 +5,7 @@ stream, save it as plain H.264.
     python rtsp_check.py <host> [--port 8554] [--user cam] [--password-file f]
                          [--seconds 10] [--out file.h264] [--negative]
                          [--audio-out file.opus] [--no-audio] [--talk file.wav]
+                         [--path sub]
 
 The password comes from --password-file (first line) or the environment
 variable RTSP_PASSWORD; it is never printed. With --negative it also checks
@@ -42,6 +43,10 @@ def opt(name, default):
 
 port = int(opt("--port", "8554"))
 user = opt("--user", "cam")
+# --path sub: the second, small picture (rtsp://<camera>:8554/sub)
+path = opt("--path", "").strip("/")
+if path:
+    path += "/"
 pw_file = opt("--password-file", None)
 seconds = float(opt("--seconds", "10"))
 out_path = opt("--out", None)
@@ -55,7 +60,7 @@ if no_audio:
     argv.remove("--no-audio")
 host = argv[0]
 password = open(pw_file).readline().rstrip("\r\n") if pw_file else os.environ.get("RTSP_PASSWORD", "")
-URL = f"rtsp://{host}:{port}/"
+URL = f"rtsp://{host}:{port}/{path}"
 
 
 def md5(s):

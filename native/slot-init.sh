@@ -7,4 +7,4 @@
 # five minutes it restarts the camera, and after the trial's starts are
 # used up the bootloader goes back to the other image by itself. When the
 # running slot is already marked successful it does nothing.
-exec /bench/slotctl watch /tmp/state/stream /tmp/state/reached 300 2> /tmp/slotctl.log
+exec /bench/slotctl watch /tmp/state/stream /tmp/state/reached 300 2>> /tmp/slotctl.log

@@ -14,7 +14,7 @@
 # socket. This script changes no owner and no mode of anything: a file in a
 # directory that another user can write is not something root should chown.
 #
-# NOT YET PROVEN ON A NETWORK (28 Nov 2026): the camera's antenna was not
+# NOT YET PROVEN ON A NETWORK (30 Nov 2026): the camera's antenna was not
 # connected. Seen so far: the driver loads, the scan finds the network, the
 # router did not accept the association.
 export ANDROID_ROOT=/system
@@ -29,24 +29,45 @@ if [ ! -s $D/wpa.conf ]; then
 fi
 
 # The kernel restarts the camera on any driver fault (panic_on_oops), and
-# this runs at every start. So count the attempts that did not get through,
-# and leave Wi-Fi off after three, so that the cable still gives a way in.
-# The count is cleared a minute after the driver and wpa_supplicant are up.
+# this runs at every start. So the attempts that did not get through are
+# counted (the count is cleared a minute after the driver and
+# wpa_supplicant are up), and after three in a row the driver is loaded
+# later and later: after 2 minutes, then 4, 8 and so on up to an hour. It is
+# never given up: a camera without a cable has no other way to be reached,
+# and the pause is there so that a driver that cannot start does not make
+# the camera restart twice a minute. (Until 30 Nov 2026 Wi-Fi was left off
+# after three, "so that the cable still gives a way in".) At nine the count
+# is not written any more: one start an hour for ever, and no wear.
 c=$(cat $D/load-tries 2>/dev/null)
 case "$c" in
 "") c=0 ;;
-1 | 2) ;;
-*)
-	say "three starts did not get through: Wi-Fi left off. Delete $D/load-tries to try again"
-	exit 0
-	;;
+[1-9]) ;;
+*) c=9 ;;
 esac
+# leave time to get in (over the cable, or by SSH) before the driver is loaded
+P=20
+if [ $c -ge 3 ]; then
+	P=120
+	n=3
+	while [ $n -lt $c ] && [ $P -lt 3600 ]; do
+		P=$((P * 2))
+		n=$((n + 1))
+	done
+	[ $P -gt 3600 ] && P=3600
+	say "$c starts in a row did not get through: the driver is loaded in $P s"
+fi
 
 if [ ! -d /sys/class/net/wlan0 ]; then
-	echo $((c + 1)) > $D/load-tries
-	sync
-	# leave time to get in over the cable before the driver is loaded
-	sleep 20
+	if [ $c -lt 9 ]; then
+		echo $((c + 1)) > $D/load-tries
+		sync
+	fi
+	# tell watchd (native/watchd.c) that this wait is on purpose: it starts
+	# Wi-Fi again when the camera has had no address for five minutes
+	mkdir -p /tmp/wifid
+	touch /tmp/wifid/driver-wait
+	sleep $P
+	rm -f /tmp/wifid/driver-wait
 	insmod /sbin/mt_wifi.ko
 	n=0
 	while [ ! -d /sys/class/net/wlan0 ] && [ $n -lt 20 ]; do
@@ -55,7 +76,7 @@ if [ ! -d /sys/class/net/wlan0 ]; then
 	done
 fi
 if [ ! -d /sys/class/net/wlan0 ]; then
-	say "the driver gave no wlan0: Wi-Fi stays off"
+	say "the driver gave no wlan0: no Wi-Fi for now (watchd starts this script again)"
 	exit 0
 fi
 

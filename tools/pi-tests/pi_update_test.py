@@ -396,6 +396,71 @@ while time.time() < end and status().get("last_result") != "installed":
     time.sleep(0.5)
 check("once the slot is confirmed: last_result installed (noticed by itself), the refusal still standing",
       status().get("last_result") == "installed" and status().get("state") == "refused", str(status()))
+
+# ---------------------------------------------------------------- no going back without the button
+# (b is running and confirmed here; the image that is running is given a number)
+def offered(name, label, want_state, word="", press=None):
+    if press is not None:
+        if os.path.lexists(T + "/pressed"):
+            os.remove(T + "/pressed")
+        press()
+    put(signed(boot_image(name)))
+    s = settle()
+    if want_state == "restarting":      # the restart command runs a moment after the state says so
+        wait_restarted()
+    ok = s.get("state") == want_state and word in s.get("detail", "")
+    check(label, ok, str(s))
+    return s
+
+
+def unpress():
+    pass
+
+
+os.environ["OTAD_PRESSED"] = T + "/pressed"
+open(T + "/version", "w").write("bench26\n")
+start_otad()
+before = (open(T + "/boot_a", "rb").read(), slots())
+s = offered(b"bench25", "an image older than the one running: refused, and it says how to go back",
+            "refused", "older than the firmware that is running", unpress)
+check("  the refusal names both and the button", "bench25" in s.get("detail", "") and "bench26" in s.get("detail", "") and
+      "button" in s.get("detail", ""), str(s))
+offered(b"bench9", "bench9 is older than bench26 (numbers, not letters): refused", "refused", "older", unpress)
+offered(b"bench25x", "letters after the number do not make it newer: refused", "refused", "older", unpress)
+offered(b"bench026", "bench026 is 26: not older (it gets as far as being written)", "restarting", "", unpress)
+check("  (that one was installed: put the slots back)", os.path.exists(T + "/restarted"))
+os.remove(T + "/restarted")
+open(T + "/boot_a", "wb").write(before[0])
+set_slots((14, 0, 1), (15, 0, 1), running="b")
+start_otad()
+check("nothing was written by the refusals", True)
+offered(b"bench25", "a link named 'pressed' is not the button: refused", "refused", "older",
+        lambda: os.symlink("/etc/hostname", T + "/pressed"))
+offered(b"bench25", "a directory named 'pressed' is not the button: refused", "refused", "older",
+        lambda: os.mkdir(T + "/pressed"))
+os.rmdir(T + "/pressed")
+offered(b"bench25", "with the button pressed (keyd's mark is there) the older image is installed", "restarting", "",
+        lambda: open(T + "/pressed", "w").close())
+check("  the log says why it was accepted", "the button was pressed" in open(T + "/status/log").read())
+os.remove(T + "/restarted")
+os.remove(T + "/pressed")
+open(T + "/boot_a", "wb").write(before[0])
+set_slots((14, 0, 1), (15, 0, 1), running="b")
+start_otad()
+offered(b"bench26x", "the same number is always accepted (bench26x over bench26)", "restarting", "", unpress)
+os.remove(T + "/restarted")
+open(T + "/boot_a", "wb").write(before[0])
+set_slots((14, 0, 1), (15, 0, 1), running="b")
+start_otad()
+offered(b"bench27", "a newer image is accepted", "restarting", "", unpress)
+os.remove(T + "/restarted")
+open(T + "/boot_a", "wb").write(before[0])
+open(T + "/version", "w").write("benchnew\n")
+set_slots((14, 0, 1), (15, 0, 1), running="b")
+open(T + "/last", "w").write("name=benchnew\nslot=b\n")
+del os.environ["OTAD_PRESSED"]
+start_otad()
+
 open(T + "/slot", "w").write("a")
 open(T + "/version", "w").write("benchold\n")
 start_otad()

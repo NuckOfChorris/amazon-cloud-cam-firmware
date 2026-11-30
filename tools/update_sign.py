@@ -32,6 +32,12 @@ the SHA-1 of kernel and ramdisk as in the header, and a kernel command line
 that does not name the NOR chip's partitions (the hard rule of this
 project). The camera's updater checks the same again, but for the SHA-1.
 
+The camera also refuses an image whose number (the digits after "bench" in
+its name, which is inside what is signed) is lower than that of the image it
+is running, unless its button was pressed in the last five minutes
+(native/otad.c, step 3a). So the names have to count upwards; a name
+without a number counts as older than every numbered one.
+
 Needs the Python package "cryptography".
 """
 import hashlib

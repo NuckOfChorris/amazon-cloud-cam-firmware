@@ -7,4 +7,4 @@
 # itself for /tmp/unit.info, which the Ethernet script writes. The two
 # ports it announces are the control service's (native/speak-init.sh) and
 # the stream's (native/rtsp-init.sh).
-exec /bench/mdnsd 9999 /tmp/unit.info 8555 8554 /tmp/keyd/unclaimed 2> /tmp/mdnsd.log
+exec /bench/mdnsd 9999 /tmp/unit.info 8555 8554 /tmp/keyd/unclaimed 2>> /tmp/mdnsd.log

@@ -18,6 +18,10 @@ The Home Assistant integration that uses all of this is in a separate repository
 - [Control service](#control-service)
 - [Claiming: giving the camera its login](#claiming-giving-the-camera-its-login)
 - [Settings kept on the camera](#settings-kept-on-the-camera)
+- [The second stream](#the-second-stream)
+- [Sounds](#sounds)
+- [Looking after itself](#looking-after-itself)
+- [Maintenance access](#maintenance-access)
 - [Announcement by multicast DNS](#announcement-by-multicast-dns)
 - [RTSP stream](#rtsp-stream)
 - [Firmware updates over the network](#firmware-updates-over-the-network)
@@ -74,6 +78,8 @@ A request without a good login gets `401 Unauthorized` with a `WWW-Authenticate:
 | 7 | `bench23` | `/flip`, `/mirror`, `/bitrate`, `/key-frame-distance`, `/frame-rate`; `/privacy`; `/light`, `/light-colour`; `/health`; `/time`; `night`, `light_level` and `motion_level` in `/status` |
 | 8 | `bench24` | `/motion-zones`; `/snapshot` |
 | 9 | `bench25` | `/record`, `/record-space`, `/clips` |
+| 10 | `bench26` | `/ssh`, `/watchdog`; the five `/sound-...` settings, `sound_...` in `/status`, `sounds` in `/motion`; `ssh_button`, `button_pressed` in `/status`; more in `/health` |
+| 11 | `bench27` | The second stream: `/second-stream`, `/second-size`, `/second-frame-rate`, `/second-bitrate`; `second_...` in `/status`; `rtsp_second_path` in `/info` |
 
 The level is defined in one place, `native/api-level.h`, which the control service and the announcement both use.
 
@@ -85,8 +91,8 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 
 | Request | Body | Answer (status 200 unless noted) | Effect |
 |---|---|---|---|
-| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench25", "rtsp_port": 8554, "api": 9}` | Which unit this is. `id` is the unit's hardware address as twelve hexadecimal digits |
-| `GET /status` | | `{"playing": false, "speaker_volume": 60, "mic_volume": 10, "night_vision": "auto", "viewers": 0, "status_light": true, "ir_fixed": false, "ir_level": 50, "motion": false, "motion_sensitivity": 66, "motion_level": 0, "motion_zones": "", "motion_zones_max": 4, "night": false, "light_level": 57, "flip": false, "mirror": false, "bitrate": 3146, "key_frame_distance": 30, "frame_rate": 30, "privacy": false, "light": false, "light_colour": "ffffff", "record": false, "record_space": 200}` | `viewers`: how many clients are playing the stream. `motion`: see `/motion`; `null` while the detector is not running. `night`: whether the picture is in night vision now (`null` without a pipeline). `light_level`: the light sensor in lux (`null` without a reading). With privacy on, `motion`, `night` and `light_level` are `null` |
+| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench27", "rtsp_port": 8554, "rtsp_second_path": "/sub", "api": 11}` | Which unit this is. `rtsp_second_path`: where the stream server offers the second, small stream when it is switched on. `id` is the unit's hardware address as twelve hexadecimal digits |
+| `GET /status` | | `{"playing": false, "speaker_volume": 60, "mic_volume": 10, "night_vision": "auto", "viewers": 0, "status_light": true, "ir_fixed": false, "ir_level": 50, "motion": false, "motion_sensitivity": 66, "motion_level": 0, "motion_zones": "", "motion_zones_max": 4, "night": false, "light_level": 57, "flip": false, "mirror": false, "bitrate": 3146, "key_frame_distance": 30, "frame_rate": 30, "privacy": false, "light": false, "light_colour": "ffffff", "record": false, "record_space": 200, "ssh": true, "ssh_button": false, "button_pressed": false, "watchdog": true, "sound_baby_cry": false, "sound_dog_bark": false, "sound_glass_break": false, "sound_smoke_alarm": false, "sound_anomaly": false, "second_stream": false, "second_size": "640x360", "second_frame_rate": 5, "second_bitrate": 300}` | `ssh_button`: maintenance access is on for an hour because the button was pressed three times. `button_pressed`: the button was pressed in the last five minutes. `viewers`: how many clients are playing the stream. `motion`: see `/motion`; `null` while the detector is not running. `night`: whether the picture is in night vision now (`null` without a pipeline). `light_level`: the light sensor in lux (`null` without a reading). With privacy on, `motion`, `night` and `light_level` are `null` |
 | `POST /play` | A WAV file: 16-bit samples, one or two channels, any rate | `{"playing": true, "bytes": <n>}` | Plays it through the speaker. `409` while a sound is playing. `415` if the body is not a WAV file |
 | `POST /play?volume=40` | The same | The same | Plays at this volume (0 to 100) for this one sound |
 | `POST /stop` | | `{"playing": false}` | Stops what is playing |
@@ -100,7 +106,7 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 | `PUT /ir-fixed` | `on` or `off` | The word | Off (default): the infrared LEDs are as bright as the night vision logic makes them. On: they are held at `/ir-level` whenever it is night |
 | `GET /ir-level` | | `50` | |
 | `PUT /ir-level` | `0` to `100` | The number | Per cent; 0 is off. Used while `/ir-fixed` is on. Followed within a second |
-| `GET /motion` | | `{"motion": true, "count": 7, "level": 40, "sensitivity": 66}` | A small answer meant for asking every second or two. `motion`: something moves in the picture; held for ten seconds after the last movement; `null` while the detector is not running. `count`: how often motion has started since the stream did. `level`: 0 to about 250, the highest of the last two seconds. See [motion](#motion) |
+| `GET /motion` | | `{"motion": true, "count": 7, "level": 40, "sensitivity": 66, "sounds": {"smoke_alarm": {"heard": false, "count": 0}}}` | A small answer meant for asking every second or two. `sounds`: for each kind of sound that is listened for, whether it is heard (held for ten seconds after its end) and how often it has begun since the stream started; `null` while the sound detector is not running. See [sounds](#sounds). `motion`: something moves in the picture; held for ten seconds after the last movement; `null` while the detector is not running. `count`: how often motion has started since the stream did. `level`: 0 to about 250, the highest of the last two seconds. See [motion](#motion) |
 | `GET /motion-sensitivity` | | `66` | |
 | `PUT /motion-sensitivity` | `0` to `100` | The number | 0 switches detection off, 33 is low, 66 medium, 100 high. Default 66. Followed within a second |
 | `GET /motion-zones` | | `0,0,100,20;60,50,40,50` | Areas of the picture in which motion is ignored: up to four rectangles, each `left,top,width,height` in per cent of the picture, separated by `;`. Empty: none |
@@ -120,7 +126,7 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 | `GET /light-colour` | | `ffffff` | |
 | `PUT /light-colour` | Six hexadecimal digits: red, green, blue | The digits | The brightness is in them: `400000` is a dim red |
 | `GET /snapshot` | | The stream's latest key frame: a small H.264 file, `video/h264` | A still picture without opening the stream. See [still picture](#still-picture). `503` while there is no picture, `409` with privacy on |
-| `GET /health` | | `{"uptime": 86400, "time": 1796000000, "temperature": 57.0, "memory_free": 41000, "tmp_used": 3, "clock_settable": true}` | Seconds running; the camera's clock in seconds since 1970; degrees Celsius on the board; kB of memory free or only cache; per cent of the RAM disk in use |
+| `GET /health` | | `{"uptime": 86400, "time": 1796000000, "temperature": 57.0, "memory_free": 41000, "tmp_used": 3, "clock_settable": true, "slot": "a", "stream_starts": 1, "network": "up", "picture": "up", "wifi_restarts": 0, "service_restarts": 0, "logs_trimmed": 0, "restarts_in_a_row": 0, "watchdog_last": "nothing"}` | Seconds running; the camera's clock in seconds since 1970; degrees Celsius on the board; kB of memory free or only cache; per cent of the RAM disk in use; the image slot that is running; how often the stream's pipeline was started since the camera was; and what the camera's own watchdog has seen and done (see [looking after itself](#looking-after-itself)): `network` is `up`, `down` or `unused` (no Wi-Fi network stored), `picture` is `up`, `down` or `private`. `null` where the watchdog says nothing |
 | `PUT /time` | Seconds since 1970 | `{"time": <n>}` | Sets the camera's clock, which starts in the past after every restart. `503` if the service may not set it |
 | `GET /record` | | `on` or `off` | |
 | `PUT /record` | `on` or `off` | The word | On: movement is also written to clips on the camera. See [clips](#clips-of-motion) |
@@ -129,6 +135,20 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 | `GET /clips` | | `{"clips": [{"name": "1796000000-360-12000", "bytes": 1500000}], "used": 1500000, "space": 200, "record": true}` | The clips on the camera |
 | `GET /clips/<name>` | | The clip, `video/h264` | `404` for a name that is not a clip's |
 | `DELETE /clips/<name>` | | `{"deleted": true}` | |
+| `GET /second-stream` | | `on` or `off` | |
+| `PUT /second-stream` | `on` or `off` | The word | On: the video chip encodes the picture a second time, small, and the stream server offers it at the path `/sub`. Switching it on or off restarts the stream. See [the second stream](#the-second-stream) |
+| `GET /second-size` | | `640x360` or `1280x720` | |
+| `PUT /second-size` | One of the two | The size | Followed within a second, while it runs |
+| `GET /second-frame-rate` | | `5` | |
+| `PUT /second-frame-rate` | `1` to `15` | The number | Frames a second. A key frame comes every two seconds |
+| `GET /second-bitrate` | | `300` | |
+| `PUT /second-bitrate` | `100` to `2000` | The number | kbit/s |
+| `GET /sound-baby-cry`, `/sound-dog-bark`, `/sound-glass-break`, `/sound-smoke-alarm`, `/sound-anomaly` | | `on` or `off` | |
+| `PUT` each of them | `on` or `off` | The word | Whether the sound detector listens for this kind. Every change restarts the stream. See [sounds](#sounds) |
+| `GET /ssh` | | `on` or `off` | |
+| `PUT /ssh` | `on` or `off` | The word | Maintenance access: whether the SSH server runs. Off ends it and its open sessions within a few seconds. See [maintenance access](#maintenance-access) |
+| `GET /watchdog` | | `on` or `off` | |
+| `PUT /watchdog` | `on` or `off` | The word | Whether the camera restarts what stays away. See [looking after itself](#looking-after-itself) |
 | `GET /wifi` | | See [Wi-Fi networks](#wi-fi-networks) | The stored networks' names and how Wi-Fi is |
 | `POST /wifi` | A sealed request | `202` and `{"wifi": "received"}` | Stores or removes a network. See [Wi-Fi networks](#wi-fi-networks) |
 | `GET /status-light` | | `on` or `off` | |
@@ -185,7 +205,8 @@ A camera with no login stored is **unclaimed**. It takes a new login over the ne
 | Held for 2 s | The front light starts flashing white: keep holding |
 | Held for 10 s | **Reset.** The login and the settings (speaker volume, microphone volume, night vision, status light, infrared settings) are forgotten. The camera is unclaimed and open to a claim for five minutes |
 | Pressed briefly, camera unclaimed | Open to a claim for five minutes from now |
-| Pressed briefly, camera claimed | Nothing |
+| Pressed briefly, any camera | For five minutes the updater accepts a signed image older than the one running, which it refuses otherwise |
+| Pressed briefly three times within 3 s | Maintenance access (the SSH server) runs for one hour, whatever its setting says. The light flashes white for three seconds |
 
 A reset does not touch the firmware, a stored Wi-Fi network, the SSH key, the SSH host key, or the two internal echo canceller switches.
 
@@ -258,6 +279,13 @@ Files in `/data/bench/settings`, owned by the control service's account. They ou
 | `light`, `light-colour` | 1 or 0; a colour as one number (red x 65536 + green x 256 + blue) | 0; white | `/light`, `/light-colour` |
 | `record` | 1 or 0 | 0 | `/record` |
 | `record-space` | 20 to 400 (MB) | 200 | `/record-space` |
+| `second-stream` | 1 or 0 | 0 | `/second-stream` |
+| `second-size` | 360 or 720 (lines) | 360 | `/second-size` |
+| `second-frame-rate` | 1 to 15 | 5 | `/second-frame-rate` |
+| `second-bitrate` | 100 to 2000 (kbit/s) | 300 | `/second-bitrate` |
+| `sound-baby-cry`, `sound-dog-bark`, `sound-glass-break`, `sound-smoke-alarm`, `sound-anomaly` | 1 or 0 | 0 | `/sound-...` |
+| `ssh` | 1 or 0 | 1 (a constant in `native/ssh-init.sh`: make it 0 for a camera that leaves the bench) | `/ssh` |
+| `watchdog` | 1 or 0 | 1 | `/watchdog` |
 | `echo-cancel` | 0 switches echo cancelling off at the next restart | On | The file only |
 | `hold-back` | 1 keeps the talker's hold-back on even with echo cancelling | Off | The file only |
 
@@ -301,6 +329,51 @@ With `record` on, `rtspserve` writes the stream's frames to a file in `/data/ben
 A clip that is being written when the stream restarts is lost.
 
 A client that polls every two seconds sees every movement, because of the ten-second hold. `count` is there for clients that ask less often.
+
+## The second stream
+
+The video chip can encode the picture twice. With `second-stream` on, the stream server offers a small copy beside the 1080p stream, for software that recognises objects or for a dashboard:
+
+| | |
+|---|---|
+| Address | `rtsp://<user>:<password>@<camera>:8554/sub`. `404` while it is switched off |
+| Picture | H.264 Main, 640 x 360 or 1280 x 720, 1 to 15 frames a second, a key frame every two seconds |
+| Sound | The same Opus track as the main stream |
+| Cost | Measured: the main stream at 29.2 frames a second without it, 28.4 with 640 x 360 at 5, 27.8 with 1280 x 720 at 10 |
+| Not served from it | The still picture, the clips and the state file are the main stream's |
+
+How it is done, and how it was found, is in [writeup.md](writeup.md#the-second-stream). In short: Amazon's configuration of the chip asks for one encoder. At every start of the pipeline `gstrun` makes a copy of that file with a scaler and a second encoder added and hands it to Amazon's library in its place; when the pipeline plays it tunes and starts the chip's second multiplexed channel with V4L2 controls. The stream server tells the two pictures apart by the stream id in each box's header.
+
+## Sounds
+
+Amazon's sound detector is on the camera's system partition (the GStreamer element `audiodetect`, Audio Analytic's library, models in `/system/etc/audioanalytic`). The firmware runs it when asked.
+
+- Five kinds: baby cry, dog bark, glass break, smoke alarm, and "anomaly" (something unusual for the room). Each has a setting; all are off to begin with, and the detector is then not in the pipeline.
+- What is heard is in `GET /motion` as `sounds`, held for ten seconds after the sound's end, with a count.
+- **Every change of one of the five settings restarts the stream.** The detector starts its sensors anew whenever it is told which to listen for, and doing that while it is at work crashed the pipeline in two tries of three. So it is told once, before the pipeline starts.
+- It listens to the microphone's plain sound from the chip's first sound device, beside the Opus stream from the second, as Amazon's firmware did.
+- Cost: the pipeline takes 11 % of the processor without it, 17 % with two kinds, 27 % with all five.
+- Tested with a made-up smoke alarm fed in from a file, and with the "anomaly" kind through the microphone. **Not tested with real sounds in a room.** It does not hear what the camera's own speaker plays.
+
+## Looking after itself
+
+`watchd` (root) restarts what stays away, so that a camera without a cable does not need a person:
+
+| What stays away | First | Then |
+|---|---|---|
+| A network address (only when a Wi-Fi network is stored) | 5 minutes: Wi-Fi is started again | 15 minutes: the camera is restarted |
+| An answer from the control service (`GET /info` on the loopback, once a minute) | 10 minutes: the service is started again | 20 minutes: the camera is restarted |
+| The picture, with privacy off | | 15 minutes: the camera is restarted |
+
+- Each restart in a row doubles the "restarted" times (15, 30, 60, 120 minutes, then 4 hours for good); ten quiet minutes set that back. The count is kept in `/data/bench/watchd-count`.
+- The setting `watchdog` switches the restarting off.
+- Every log in RAM that passes 256 kB is cut back to its newest 128 kB, once a minute, whatever the setting says.
+- `benchguard`, a shell script that needs none of our programs: seven minutes after the start, a slot that is still on trial means a restart. So an update in which our programs do not run at all still comes back by itself.
+- **Not tested on a network:** Wi-Fi was never on the air on the test unit. All of this is tested with stand-ins (`tools/pi-tests/pi_watchd_test.py`).
+
+## Maintenance access
+
+The SSH server (key login only, root) runs while the setting `ssh` is not 0, or for one hour after three brief presses of the button. When neither holds, the server and its open sessions are ended. The image's default is "on", a constant in `native/ssh-init.sh`; a camera that leaves the bench should have it off, because the key gives complete control of every camera it is on.
 
 ## Wi-Fi networks
 
@@ -532,6 +605,7 @@ The control service only stores the file in RAM (`/tmp/update`) for the updater.
 | 1 | Takes the file only if it is a plain file owned by the control service's account and of a sane size. Reads all of it into its own memory and deletes the file |
 | 2 | Checks the Ed25519 signature over the manifest. Then checks that the image is as long as the manifest says and has its SHA-512 |
 | 3 | Checks that the image is one the bootloader will start (the same list as the signing tool, without the SHA-1, which the bootloader checks at every start) |
+| 3a | Compares the number in the image's name (`bench27`: 27; the name is inside what is signed) with that of the running image. An older one is refused unless the button was pressed in the last five minutes. The same number is accepted |
 | 4 | Asks which slot is running. Refuses unless that slot is marked successful |
 | 5 | Marks the other slot as holding nothing startable ("parked") |
 | 6 | Writes the image to the other slot's partition, has the kernel drop its cached copy, reads the partition back and compares every byte |

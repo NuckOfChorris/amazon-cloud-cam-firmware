@@ -12,14 +12,14 @@
 # the canceller (and with the hold-back instead), speak at 44.1 kHz.
 #
 # spkbus ends by itself when it cannot get the clock going. It is then tried
-# again, less and less often. Its messages go to /tmp, which is RAM; each
-# start begins the file afresh.
+# again, less and less often. Its messages go to /tmp, which is RAM, and are
+# appended (watchd cuts a log that grows: native/watchd.c).
 W=30
 while true; do
 	E=1
 	[ -s /data/bench/settings/echo-cancel ] && E=$(cat /data/bench/settings/echo-cancel)
 	if [ "$E" != 0 ]; then
-		/bench/spkbus 9999 2> /tmp/spkbus.log
+		/bench/spkbus 9999 2>> /tmp/spkbus.log
 		echo "spkbus ended ($?); again in $W s" >> /tmp/spkbus.log
 	fi
 	sleep $W

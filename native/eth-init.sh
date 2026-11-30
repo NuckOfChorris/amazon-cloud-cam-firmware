@@ -30,7 +30,8 @@
 # (GET /info) and for mdnsd, which announces the unit under that name.
 #
 # The log (/tmp/eth.log) names the unit but holds no hardware address.
-exec > /tmp/eth.log 2>&1
+rm -f /tmp/eth.log
+exec >> /tmp/eth.log 2>&1
 BENCH=$(getprop ro.boot.ethip)
 H=$(/bench/ident name)
 [ -n "$H" ] || H=cloudcam

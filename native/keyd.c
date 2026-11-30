@@ -4,7 +4,8 @@
  *   keyd <input device> <password file> <settings dir> <request file>
  *        <request owner's user id> <own dir> <restart command> [<window seconds>]
  *
- * (The last argument is for tests; the image does not give it.)
+ * (The last argument is for tests; the image does not give it. It also
+ * shortens "pressed" to the same time and maintenance access to twice it.)
  *
  * The camera has one user name and password (the stream's and the control
  * service's). A camera without one is "unclaimed": nobody can see or change
@@ -15,7 +16,8 @@
  *   Button held for ten seconds   RESET: the login and the settings (speaker
  *                                 volume, microphone volume, night vision,
  *                                 status light, infrared brightness,
- *                                 motion sensitivity) are forgotten. The
+ *                                 motion sensitivity and the rest, "ssh"
+ *                                 among them) are forgotten. The
  *                                 camera
  *                                 is unclaimed, and open to a claim for
  *                                 five minutes. Nothing else is touched:
@@ -26,6 +28,15 @@
  *   camera unclaimed              minutes from now
  *   Button pressed briefly,       nothing
  *   camera claimed
+ *   Button pressed briefly,       MAINTENANCE ACCESS: the SSH server (key
+ *   three times within three      login only) runs for one hour from now,
+ *   seconds                       whatever the setting "ssh" says. The
+ *                                 light flashes white for three seconds.
+ *                                 (native/ssh-init.sh starts and ends it.)
+ *
+ * Every brief press also says "somebody is at the camera": for five minutes
+ * the updater accepts a signed image that is older than the one running
+ * (native/otad.c), which it refuses otherwise.
  *
  * A claim: the control service (native/speakd.c), which receives the new
  * login from Home Assistant in encrypted form, puts "user:hash" into the
@@ -42,6 +53,9 @@
  *   window      exists while a claim would be accepted
  *   holding     exists while the button has been down for two seconds or
  *               more (the light flashes: keep holding to reset)
+ *   pressed     exists for five minutes after a brief press
+ *   ssh         exists for an hour after three brief presses
+ *   ack         exists for three seconds after them (the light flashes)
  *
  * The button is the kernel's input device "pie-buttons": key events, 1 for
  * down and 0 for up. Static, glibc (32-bit time: the kernel's event
@@ -63,6 +77,10 @@
 #define HOLDING_MS 2000		/* from here on the light says "keep holding" */
 #define RESET_MS 10000		/* held this long: reset */
 #define WINDOW_MS 300000	/* how long a claim is accepted after a press */
+#define PRESSED_MS 300000	/* how long a brief press counts as "somebody is here" */
+#define TRIPLE_MS 3000		/* three brief presses within this: maintenance access */
+#define SSH_MS 3600000		/* for this long */
+#define ACK_MS 3000		/* and the light says so for this long */
 #define USER_MAX 32
 
 static const char *password_file, *settings_dir, *request_file, *own_dir, *restart_command;
@@ -70,13 +88,18 @@ static uid_t request_owner;
 static int unclaimed;
 static long long window_until = -1;	/* monotonic ms; -1: closed */
 static long window_ms = WINDOW_MS;
+static long pressed_ms = PRESSED_MS, ssh_ms = SSH_MS;
+static long long pressed_until = -1, ssh_until = -1, ack_until = -1;
+static long long presses[3] = { -1, -1, -1 };	/* when the last three brief presses ended */
 
 /* The settings a reset forgets. The echo canceller's two switches are not
  * the owner's settings and stay. */
 static const char *const forgotten[] = { "speaker-volume", "mic-volume", "night-vision", "status-light", "ir-fixed",
 					 "ir-level", "motion-sensitivity", "flip", "mirror", "bitrate",
 					 "key-frame-distance", "frame-rate", "privacy", "light", "light-colour",
-					 "motion-zones", "record", "record-space" };
+					 "motion-zones", "record", "record-space", "ssh", "watchdog", "sound-baby-cry",
+					 "sound-dog-bark", "sound-glass-break", "sound-smoke-alarm", "sound-anomaly",
+					 "second-stream", "second-size", "second-frame-rate", "second-bitrate" };
 
 /* Milliseconds on the clock that only runs forward. "long long": a 32-bit
  * long, which is what this camera has, overflows after 24.86 days. */
@@ -121,6 +144,42 @@ static int have_login(void)
 	struct stat st;
 
 	return stat(password_file, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+/* A brief press has ended. */
+static void brief_press(long long now)
+{
+	pressed_until = now + pressed_ms;
+	flag("pressed", 1);
+	presses[0] = presses[1];
+	presses[1] = presses[2];
+	presses[2] = now;
+	if (presses[0] >= 0 && now - presses[0] <= TRIPLE_MS) {
+		presses[0] = presses[1] = presses[2] = -1;
+		ssh_until = now + ssh_ms;
+		ack_until = now + ACK_MS;
+		flag("ssh", 1);
+		flag("ack", 1);
+		fprintf(stderr, "keyd: three presses: maintenance access (SSH) for %ld s\n", ssh_ms / 1000);
+	}
+}
+
+/* The marks that end by themselves. */
+static void expire(long long now)
+{
+	if (pressed_until >= 0 && now >= pressed_until) {
+		pressed_until = -1;
+		flag("pressed", 0);
+	}
+	if (ssh_until >= 0 && now >= ssh_until) {
+		ssh_until = -1;
+		flag("ssh", 0);
+		fprintf(stderr, "keyd: the time of maintenance access is over\n");
+	}
+	if (ack_until >= 0 && now >= ack_until) {
+		ack_until = -1;
+		flag("ack", 0);
+	}
 }
 
 static void restart_services(void)
@@ -244,8 +303,11 @@ int main(int argc, char **argv)
 	request_owner = (uid_t)atoi(argv[5]);
 	own_dir = argv[6];
 	restart_command = argv[7];
-	if (argc == 9 && atoi(argv[8]) > 0 && atoi(argv[8]) <= WINDOW_MS / 1000)
+	if (argc == 9 && atoi(argv[8]) > 0 && atoi(argv[8]) <= WINDOW_MS / 1000) {
 		window_ms = atoi(argv[8]) * 1000L;
+		pressed_ms = window_ms;
+		ssh_ms = 2 * window_ms;
+	}
 	if (strlen(password_file) > 250 || strlen(settings_dir) > 250 || strlen(own_dir) > 250) {
 		fprintf(stderr, "keyd: a path is too long\n");
 		return 1;
@@ -255,6 +317,9 @@ int main(int argc, char **argv)
 	chmod(own_dir, 0755);
 	flag("window", 0);
 	flag("holding", 0);
+	flag("pressed", 0);
+	flag("ssh", 0);
+	flag("ack", 0);
 	unlink(request_file);
 	unclaimed = !have_login();
 	flag("unclaimed", unclaimed);
@@ -286,6 +351,8 @@ int main(int argc, char **argv)
 					down_at = now;
 					did_reset = 0;
 				} else if (ev[i].value == 0 && down_at >= 0) {
+					if (now - down_at < HOLDING_MS)
+						brief_press(now);
 					if (now - down_at < HOLDING_MS && unclaimed) {
 						open_window(now);
 						fprintf(stderr, "keyd: button pressed: open to a claim for %ld s\n",
@@ -324,6 +391,7 @@ int main(int argc, char **argv)
 			close_window();
 			fprintf(stderr, "keyd: the time for a claim is over\n");
 		}
+		expire(now);
 		look_at_request(now);
 	}
 }

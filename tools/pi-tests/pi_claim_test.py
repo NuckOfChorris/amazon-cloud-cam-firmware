@@ -192,6 +192,32 @@ try:
     check("login file removed by hand: the camera turns unclaimed", wait(lambda: flag("unclaimed"), 2))
     open(pwfile, "w").write(line)
     check("  and put back: claimed again", wait(lambda: not flag("unclaimed"), 2))
+
+    # ---- the marks of a press, and three presses (maintenance access)
+    check("the marks of the earlier presses end by themselves",
+          wait(lambda: not flag("pressed") and not flag("ssh") and not flag("ack"), 2 * WINDOW_S + 3))
+    key(1); time.sleep(0.2); key(0)
+    check("a brief press on a claimed camera: 'pressed' appears", wait(lambda: flag("pressed"), 1))
+    check("  one press is not maintenance access", not flag("ssh") and not flag("ack"))
+    check(f"  'pressed' ends by itself after {WINDOW_S} s", not wait(lambda: not flag("pressed"), WINDOW_S - 3) and
+          wait(lambda: not flag("pressed"), 6))
+    key(1); time.sleep(0.2); key(0); time.sleep(0.3); key(1); time.sleep(0.2); key(0)
+    time.sleep(3.5)
+    key(1); time.sleep(0.2); key(0)
+    check("two presses, a pause of three and a half seconds and a third: no maintenance access",
+          not wait(lambda: flag("ssh"), 1))
+    time.sleep(3.2)
+    for _ in range(3):
+        key(1); time.sleep(0.2); key(0); time.sleep(0.3)
+    check("three presses within three seconds: 'ssh' and 'ack' appear", wait(lambda: flag("ssh") and flag("ack"), 1))
+    check("  'ack' ends after three seconds", not wait(lambda: not flag("ack"), 1.5) and wait(lambda: not flag("ack"), 3))
+    check("  'ssh' is still there", flag("ssh"))
+    check(f"  'ssh' ends by itself after {2 * WINDOW_S} s (in the image: an hour)",
+          not wait(lambda: not flag("ssh"), 2 * WINDOW_S - 8) and wait(lambda: not flag("ssh"), 8))
+    check("  the login was not touched by any of this", client("login", BASE, "hass", NEW_PW)[0] == 200)
+    wait(lambda: not flag("pressed"), WINDOW_S + 2)
+    key(1); time.sleep(2.6); key(0)
+    check("a hold of two and a half seconds is not a brief press", not wait(lambda: flag("pressed"), 0.8))
     check("keyd still running", keyd.poll() is None)
 finally:
     keyd.send_signal(signal.SIGTERM)

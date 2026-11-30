@@ -17,5 +17,9 @@
 # The last two: the files in which gstrun says whether something moves, and
 # what the picture is doing (night vision, the light sensor). After them:
 # the file in which rtspserve keeps the stream's latest key frame, and the
-# directory of its clips of motion.
-exec /bench/speakd 8555 /data/bench/rtsp.conf 9999 /bench/speak /data/bench/settings /tmp/unit.info 8554 /tmp/state/stream /tmp/keyd /tmp/update/incoming /tmp/otad/status /tmp/state/wifi-request /tmp/wifid/status /tmp/motion/state /tmp/motion/picture /tmp/state/keyframe /data/bench/clips 2> /tmp/speakd.log
+# directory of its clips of motion. The last two are for GET /health: what
+# watchd has seen and done (native/watchd.c), and how often the pipeline was
+# started (native/rtsp-init.sh). The very last: the file in which gstrun
+# says which sounds are heard. Messages are appended: watchd cuts a log
+# that grows.
+exec /bench/speakd 8555 /data/bench/rtsp.conf 9999 /bench/speak /data/bench/settings /tmp/unit.info 8554 /tmp/state/stream /tmp/keyd /tmp/update/incoming /tmp/otad/status /tmp/state/wifi-request /tmp/wifid/status /tmp/motion/state /tmp/motion/picture /tmp/state/keyframe /data/bench/clips /tmp/watchd/status /tmp/stream-starts /tmp/motion/sound 2>> /tmp/speakd.log

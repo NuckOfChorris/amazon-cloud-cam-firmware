@@ -740,7 +740,9 @@ The levels were checked by reading them back from the driver. The fault pattern 
 
 ### The dim green that will not go away
 
-Whenever the light should be dark, there is a dim green glow. It does not come through the light chip: it stays with all of the chip's outputs at 0 and no program running. It is absent while the bootloader runs and appears some seconds into Linux, about when the video chip comes up. The video chip has GPIO and PWM outputs of its own. The working guess is that it switches a "camera is on" light that the host software cannot turn off. Not proven.
+Whenever the light should be dark, there is a dim green glow. It does not come through the light chip: it stays with all of the chip's outputs at 0 and no program running. It is absent while the bootloader runs and appears some seconds into Linux, about when the video chip comes up.
+
+It was settled later with somebody watching the light while one thing at a time was changed: dark with the video chip in reset, green again with the chip started and no stream, dark with the picture sensor switched off through the video chip's pin 5. **The green is wired to the sensor's power**: a "camera is on" light that no software can turn off while there is a picture. With privacy on the chip is in its loader state and the green is out.
 
 ## Button reset and claiming
 
@@ -975,6 +977,28 @@ A morning's work on top of all the above (`bench23` to `bench25`), each piece sm
 
 So no image uses a configuration of ours. Two tools came out of it that are useful anyway: `gstrun list <element>` prints an element's properties on a camera that has no `gst-inspect`, and Amazon's source element prints the chip's own debug log when it detects a hang.
 
+## The second stream
+
+The paragraphs above end with "its frames did not come out". They did on the next attempt, and the reason is worth keeping.
+
+- **The numbering.** The first attempt gave the new encoder the third channel and stream id 2, and left Amazon's analysis output (`raw0`, which motion reads) on the second channel with stream id 1. The chip built it, but the second multiplexed unit then described itself as a fixed 1920 x 1080 and starting it gave nothing, and the analysis output hung. **The encoders have to have the low numbers:** second encoder `CH2` / stream id 1, `raw0` moved to `CH3` / stream id 2. Then the second unit reports 160 x 120 up to the configured size, and the analysis output delivers.
+- **Starting it.** The kernel's driver is the stock UVC one with a "MUX" pixel format; it knows nothing of channels. "Channel start" and the rest are UVC extension-unit controls that Amazon's source element maps as V4L2 controls when it opens the device, one unit per possible channel. Control `0c00006b` set to 1 starts the second channel; `0c000011` is its size (width << 16 | height), `0c000012` its frame interval in 100 ns, `0c000016` its bit rate, `0c00001b` its key-frame distance.
+- **Where its frames are.** In the same data as the main stream's, through Amazon's source element and night vision element alike. They differ in the stream id in the box header (bytes 14 and 15): 0 and 1.
+- **In the firmware.** Nothing of Amazon's is in the image: `gstrun` reads their configuration file on the camera at every start, adds the two objects and renumbers `raw0` in a copy, and hands the copy to their library by the same means as the light sensor's calibration. `rtspserve` serves boxes with stream id 1 at `/sub`.
+- **What it costs.** The main stream measured 29.2 frames a second without it, 28.4 with 640 x 360 at 5 frames a second, 27.8 with 1280 x 720 at 10. With both at 30 the chip gives about 24.5 each.
+
+Not known: night vision with both running over a day and a night, runs of hours, more than two encoders.
+
+## Looking after itself, and other additions
+
+Added after the above (`bench26`), details in [control-api.md](control-api.md):
+
+- **A watchdog of our own** (`watchd`): no network address, no answer from the control service or no picture for a long time means Wi-Fi, the service or the camera is started again, with a patience that doubles at each restart so that a router that is off does not make the camera restart all day. It also cuts back the logs in RAM.
+- **The trial's last line of defence.** Reading the kernel's watchdog driver showed that the hardware timer is only started when a program opens the device, which Android's `watchdogd` does about eight seconds into the start, and that it is then fed whatever our programs do. So an update whose programs do not run would have sat there for ever. A shell script that needs none of them now restarts a camera whose slot is still on trial after seven minutes.
+- **What is left of that gap** is the kernel's first ten seconds. A change to the bootloader for it is written (`tools/uboot-build/apply_bench10.py`: the timer armed for a minute across the jump) and its one doubtful step was shown to work from the running Linux: the timer counts down from its limit, so Linux's driver writing its smaller limit under a running count fires nothing. It is not built or installed.
+- **Maintenance access with a switch**, and **no going back without the button**: an image older than the running one is refused unless somebody pressed the camera's button in the last five minutes.
+- **Sound detection** with Amazon's own detector. Two things were learned the hard way: the detector crashes when told a new choice of sounds while it runs, and GStreamer's filtered pop of the message bus throws away every message of a kind it was not asked for, so two filtered pops in turn lose each other's messages.
+
 ## Safety rules and the reasons behind them
 
 These are the rules the project ran on. Each one has a reason that was learned the hard way or read in the source.
@@ -1020,15 +1044,15 @@ These are the rules the project ran on. Each one has a reason that was learned t
 
 - **Wi-Fi on the air.** Everything up to the radio exists and is tested with stand-ins: the driver start-up, `wpa_supplicant`, DHCP, the list of up to four networks, storing and removing them from Home Assistant. The test unit's antenna connector is damaged and the antenna was not connected. One early attempt found the network; the router refused the association before the key exchange. **No network has ever been joined.** Until one is, the camera needs Ethernet through its test pads.
 - **A way in over a phone's hotspot.** A hotspot can be stored as a second network, and the camera will join it when the main network is gone. But there is no page on the camera for a phone to give it a new network with; today that still needs Home Assistant to reach the camera. A small set-up page, opened for a few minutes by the button, is the planned answer. An access point of the camera's own is unlikely (the driver seems to lack it; a 15-second test exists and was not run).
-- **Rollback protection** for updates. An older signed image is accepted.
-- **Sound detection.** Amazon's element for it (`audiodetect`, with sensors for baby cry, dog bark, glass break and smoke alarm) is on the camera. It wants raw sound from the chip's first sound device while the stream takes Opus from the second; whether both run together is untested. Not built.
+- (Built since, see [looking after itself, and other additions](#looking-after-itself-and-other-additions); real sounds still untested.) **Sound detection.** Amazon's element for it (`audiodetect`, with sensors for baby cry, dog bark, glass break and smoke alarm) is on the camera. It wants raw sound from the chip's first sound device while the stream takes Opus from the second; whether both run together is untested. Not built.
 - **Digital zoom, pan and tilt.** The video chip's controls for them exist and do nothing: the dewarp object in Amazon's configuration of the chip has its pan-tilt-zoom mode off. See [later additions](#later-additions).
-- **A second, small stream** for software that recognises objects. The chip can be given a configuration of ours, and it builds a second encoder when asked; its frames were not got out, and the analysis output that motion needs went silent. See [later additions](#later-additions).
+- (Done since: see [the second stream](#the-second-stream).) **A second, small stream** for software that recognises objects. The chip can be given a configuration of ours, and it builds a second encoder when asked; its frames were not got out, and the analysis output that motion needs went silent. See [later additions](#later-additions).
 - **Bluetooth.** Not driven. It is a separate Cypress BLE microcontroller with Amazon's set-up program, on a serial line shared with the video chip, not a radio that Linux drives.
 - **Clips have no sound**, and a clip being written when the stream restarts is lost.
 - **Seen and heard by nobody yet:** the front light as a lamp, the red light of privacy, a clip started by real movement.
 - **The echo canceller's two switches** are files only, not in the control service.
-- Logs in RAM are not size-limited.
+- **The bootloader's watchdog hand-over** (the tenth change set): written, not built, not installed.
+- **Sound detection with real sounds**: built, tested with a recording only.
 
 ### Not tested
 

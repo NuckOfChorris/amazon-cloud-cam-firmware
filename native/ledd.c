@@ -23,7 +23,9 @@
  *   white, quick        "identify": asked for from the control service, ten
  *   flashing            seconds, to tell one camera from another. Also while
  *                       the button has been held for two seconds or more:
- *                       keep holding to ten for a reset (native/keyd.c)
+ *                       keep holding to ten for a reset (native/keyd.c),
+ *                       and for three seconds after three brief presses
+ *                       (maintenance access switched on)
  *   blue, flashing      still starting. That is the bootloader's own program
  *                       in the light's chip; ledd leaves it alone until the
  *                       camera is first seen working, or for two minutes
@@ -275,7 +277,7 @@ int main(int argc, char **argv)
 				bad_since = now;
 		}
 		id_age = age_of(identify);
-		if ((id_age >= 0 && id_age < IDENTIFY_S) || keyd_flag("holding"))
+		if ((id_age >= 0 && id_age < IDENTIFY_S) || keyd_flag("holding") || keyd_flag("ack"))
 			want = IDENTIFY;
 		else if (well)
 			want = keyd_flag("unclaimed") ? UNCLAIMED : private ? PRIVACY : lamp ? LAMP :

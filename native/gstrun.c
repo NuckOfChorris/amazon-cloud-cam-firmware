@@ -3,8 +3,10 @@
  * using the GStreamer 1.0 libraries and Amazon's plugins that are already in
  * /system/lib (there is no gst-launch on the camera).
  *
- *   gstrun list <element>       the element's properties: name, type, what
- *                               it is for (there is no gst-inspect either)
+ *   gstrun list <element> [ready]   the element's properties: name, type,
+ *                               what it is for (there is no gst-inspect
+ *                               either), and the value of those that are a
+ *                               structure. "ready": set the element up first
  *   gstrun <seconds> "<pipeline description>"      (0 seconds: until an error)
  *   gstrun <seconds> "<pipeline description>" <element name> <property> <file>
  *   gstrun <seconds> "<pipeline description>" <element name> <property> <file>
@@ -16,6 +18,14 @@
  *          <infrared "fixed" file> <infrared level file>
  *          <motion sensitivity file> <motion state file>
  *          <settings directory> <video device> <picture state file>
+ *   gstrun <seconds> "<pipeline description>" <element name> <property> <file>
+ *          <infrared "fixed" file> <infrared level file>
+ *          <motion sensitivity file> <motion state file>
+ *          <settings directory> <video device> <picture state file>
+ *          <sound state file>
+ *
+ * With the sound state file: Amazon's sound detector is followed (see
+ * "sounds" below), and the second, small stream (see "the second stream").
  *
  * With the last three: once a second the file is read, and when the number
  * in it has changed (no file counts as 0), that property of that element is
@@ -155,6 +165,14 @@ int fchmod(int fd, unsigned int mode);
 int unlink(const char *path);
 int ioctl(int fd, int request, ...);
 int snprintf(char *to, unsigned int size, const char *fmt, ...);
+typedef struct GstStructure GstStructure;
+const GstStructure *gst_message_get_structure(GstMessage *message);
+const char *gst_structure_get_name(const GstStructure *structure);
+char *gst_structure_to_string(const GstStructure *structure);
+void gst_structure_free(GstStructure *structure);
+void gst_mini_object_unref(void *mini_object);
+void g_free(void *memory);
+int gst_structure_get_int(const GstStructure *structure, const char *field, int *value);
 
 /* from libgc6500util.so */
 void *gc6500_create_context(void);
@@ -187,6 +205,7 @@ char *strstr(const char *a, const char *b);
 char *strcpy(char *to, const char *from);
 void *memset(void *p, int c, unsigned int n);
 int read(int fd, void *p, unsigned int n);
+void *memcpy(void *to, const void *from, unsigned int n);
 int write(int fd, const void *p, unsigned int n);
 int close(int fd);
 long syscall(long number, ...);
@@ -560,6 +579,160 @@ static void follow_picture(const char *dir, const char *device)
 		close(fd);
 }
 
+/* ---- the second stream ----
+ *
+ * The video chip can encode the picture a second time, small, beside the
+ * stream (found 30 Nov 2026, docs/reports/2026-11-30-second-stream.md).
+ * Amazon's configuration of the chip asks for one encoder; ours is theirs
+ * with two objects added (a scaler and a second H.264 encoder, on mux
+ * channel CH2 with stream id 1) and their analysis output, which motion
+ * reads, moved from CH2 / stream id 1 to CH3 / stream id 2: the encoders
+ * have to have the low numbers. It is made here at every start from the
+ * file on the camera (nothing of Amazon's is in our image) and handed to
+ * the library like GEO_CONFIG.
+ *
+ * Only when the setting "second-stream" is 1; without it the chip gets
+ * Amazon's file and everything is as it was. The second channel is started
+ * a few seconds after the pipeline plays, with the V4L2 control "Channel
+ * start" on /dev/video0, after its size, frame rate, bit rate and
+ * key-frame distance have been set from the settings "second-size" (360 or
+ * 720 lines), "second-frame-rate" and "second-bitrate" (kbit/s); those
+ * three are followed while it runs. Its frames come out of the same source
+ * element as the stream's, told apart by the stream id in the box header
+ * (native/rtspserve.c serves them at /sub). A change of "second-stream"
+ * itself ends the pipeline, to be built anew.
+ */
+#define SECOND_FILE "/tmp/motion/geo-second.json"	/* in a directory of root's */
+#define SECOND_CONFIG_MAX 30000
+#define SECOND_START_AFTER (5 * TICKS)	/* after the pipeline plays */
+#define SECOND_FPS_DEFAULT 5
+#define SECOND_FPS_MAX 15
+#define SECOND_KBIT_DEFAULT 300
+#define SECOND_KBIT_MIN 100
+#define SECOND_KBIT_MAX 2000
+#define SECOND_KEY_SECONDS 2		/* a key frame this often */
+#define CTRL_CHANNEL_START 0x0c00006b
+#define CTRL_SECOND_SIZE 0x0c000011		/* width << 16 | height */
+#define CTRL_SECOND_INTERVAL 0x0c000012		/* frame interval, units of 100 ns */
+#define CTRL_SECOND_BITRATE 0x0c000016		/* bits a second */
+#define CTRL_SECOND_GOP 0x0c00001b		/* frames between key frames */
+static const char second_objects[] =
+	"\"nvppE2\": {\"type\": \"nvpp\", \"parent\": \"dewarpCH1\", \"maxWidth\": 1280, \"maxHeight\": 720, "
+	"\"cropWidth\": 0, \"cropHeight\": 0, \"cropOffsetX\": 0, \"cropOffsetY\": 0, \"outWidth\": 1280, "
+	"\"outHeight\": 720, \"stcPerOutputFrame\": 3000, \"maxPMEDSFactor\": 2, \"params\": {"
+	"\"Q_NVPP_CMP_VID_PASSTHROUGH\": 0, \"Q_NVPP_CMP_HW_BYPASS_ALL_STAT\": 0, "
+	"\"Q_NVPP_CMP_VARIABLE_FRAME_RATE\": 1, \"Q_NVPP_CMP_INITIAL_DELAY\": 3}},\n"
+	"\"avcencE2\": {\"type\": \"avcenc\", \"parent\": \"nvppE2\", \"channel\": \"CH2\", \"streamId\": 1, "
+	"\"maxWidth\": 1280, \"maxHeight\": 720, \"outputBufferSize\": 4000000, \"profile\": \"main\", "
+	"\"level\": 31, \"gopSize\": 30, \"bitRate\": 1000000, \"perfLevel\": 4, \"maxFrameSize\": 80000, "
+	"\"rateControl\": \"BUFFER_MODEL\", \"RCBufferSizeBits\": 1200000, \"pmeEnable\": 1},\n";
+static int second_have;		/* this pipeline was started with our configuration */
+
+/* Before the pipeline starts: when the second stream is wanted, make the
+ * chip's configuration with it and have the library take that one. */
+static void prepare_second(const char *dir)
+{
+	static char in[SECOND_CONFIG_MAX + 1], out[SECOND_CONFIG_MAX + sizeof(second_objects) + 1];
+	char *at, *raw, *channel, *id;
+	int fd, n;
+
+	if (setting_now(dir, "second-stream", 0, 1) != 1)
+		return;
+	if (geo_config) {
+		dprintf(2, "gstrun: SECOND STREAM: wanted, but GEO_CONFIG names a configuration: that one is used as it is\n");
+		second_have = 1;
+		return;
+	}
+	fd = open(GEO_CONFIG_PATH, 0, 0);
+	n = fd < 0 ? -1 : read(fd, in, SECOND_CONFIG_MAX);
+	if (fd >= 0)
+		close(fd);
+	if (n <= 0 || n >= SECOND_CONFIG_MAX) {
+		dprintf(2, "gstrun: SECOND STREAM: Amazon's configuration could not be read (%d): none\n", n);
+		return;
+	}
+	in[n] = 0;
+	/* our two objects go in front of the analysis pre-processor; the
+	 * analysis output behind it changes its channel and its stream id */
+	at = strstr(in, "\"nvppCH2\"");
+	raw = at ? strstr(at, "\"raw0\"") : 0;
+	channel = raw ? strstr(raw, "\"channel\": \"CH2\"") : 0;
+	id = raw ? strstr(raw, "\"streamId\": 1,") : 0;
+	if (!at || !raw || !channel || !id || channel - raw > 300 || id - raw > 300 || strstr(in, "avcencE2")) {
+		dprintf(2, "gstrun: SECOND STREAM: Amazon's configuration is not as expected: none\n");
+		return;
+	}
+	channel[14] = '3';	/* "channel": "CH2" */
+	id[12] = '2';		/* "streamId": 1 */
+	memcpy(out, in, at - in);
+	memcpy(out + (at - in), second_objects, sizeof(second_objects) - 1);
+	strcpy(out + (at - in) + sizeof(second_objects) - 1, at);
+	state_write(SECOND_FILE, out);
+	geo_config = SECOND_FILE;
+	second_have = 1;
+	dprintf(2, "gstrun: SECOND STREAM: the video chip is given Amazon's configuration with a second encoder (%s)\n",
+		SECOND_FILE);
+}
+
+static void second_control(int fd, const char *what, unsigned int id, int value)
+{
+	struct v4l2_control c;
+
+	c.id = id;
+	c.value = value;
+	dprintf(2, "gstrun: second stream: %s: control %08x set to %d (returned %d)\n", what, id, value,
+		ioctl(fd, VIDIOC_S_CTRL, &c));
+}
+
+/* Once a tick. Returns 1 when the pipeline has to be built anew. */
+static int follow_second(const char *dir, const char *device, int tick)
+{
+	static int started, size = -1, fps = -1, kbit = -1;
+	int want_size, want_fps, want_kbit, fd;
+
+	if (tick % TICKS)
+		return 0;
+	if ((setting_now(dir, "second-stream", 0, 1) == 1) != second_have) {
+		dprintf(2, "gstrun: SECOND STREAM: switched %s: the pipeline is ended to be built anew\n",
+			second_have ? "off" : "on");
+		return 1;
+	}
+	if (!second_have || tick < SECOND_START_AFTER)
+		return 0;
+	want_size = setting_now(dir, "second-size", 360, 720) == 720 ? 720 : 360;
+	want_fps = setting_now(dir, "second-frame-rate", 1, SECOND_FPS_MAX);
+	if (want_fps < 0)
+		want_fps = SECOND_FPS_DEFAULT;
+	want_kbit = setting_now(dir, "second-bitrate", SECOND_KBIT_MIN, SECOND_KBIT_MAX);
+	if (want_kbit < 0)
+		want_kbit = SECOND_KBIT_DEFAULT;
+	if (started && want_size == size && want_fps == fps && want_kbit == kbit)
+		return 0;
+	fd = open(device, 2, 0);	/* read and write */
+	if (fd < 0) {
+		dprintf(2, "gstrun: cannot open %s for the second stream\n", device);
+		return 0;
+	}
+	if (want_size != size)
+		second_control(fd, want_size == 720 ? "1280 x 720" : "640 x 360", CTRL_SECOND_SIZE,
+			       want_size == 720 ? 1280 << 16 | 720 : 640 << 16 | 360);
+	if (want_fps != fps) {
+		second_control(fd, "frames a second", CTRL_SECOND_INTERVAL, 10000000 / want_fps);
+		second_control(fd, "key-frame distance", CTRL_SECOND_GOP, want_fps * SECOND_KEY_SECONDS);
+	}
+	if (want_kbit != kbit)
+		second_control(fd, "bit rate", CTRL_SECOND_BITRATE, want_kbit * 1000);
+	if (!started) {
+		second_control(fd, "STARTED", CTRL_CHANNEL_START, 1);
+		started = 1;
+	}
+	close(fd);
+	size = want_size;
+	fps = want_fps;
+	kbit = want_kbit;
+	return 0;
+}
+
 /* ---- motion zones ---- */
 #define PICTURE_WIDTH 1920	/* as in the pipeline's description */
 #define PICTURE_HEIGHT 1080
@@ -738,6 +911,217 @@ static void follow_motion(GstElement *pipe, const char *sensitivity_file, const 
 	}
 }
 
+#define GST_STATE_NULL 1
+#define GST_STATE_PLAYING 4
+#define GST_MESSAGE_EOS (1 << 0)
+#define GST_MESSAGE_ERROR (1 << 1)
+#define GST_MESSAGE_ELEMENT (1 << 15)
+#define SECOND 1000000000ULL
+
+/* ---- sounds ----
+ *
+ * Amazon's sound detector (the element "audiodetect", Audio Analytic's
+ * library) listens to the microphone's plain sound and knows five kinds,
+ * each with a four-letter tag (/system/etc/audioanalytic/config.json). Which
+ * of them it listens for is its property "sensors-enabled", a structure of
+ * switches. It posts messages on the pipeline's bus,
+ * "GstAudioDetectEvent, audioevent=(int)<a tag as a number>": first "PEND"
+ * (something may be beginning), then the kind's own tag when it has begun,
+ * and 0 when it is over (seen with a recording, and read in its code,
+ * 30 Nov 2026; the 0 depends on the sound's time stamps and was not seen
+ * with the recording, which has none).
+ *
+ * Here: the five settings are followed (files of 0 or 1 in the settings
+ * directory), and what is heard goes into a state file like the motion
+ * one: for each kind "<key>=0|1" (1 from its beginning until ten seconds
+ * after its end) and "<key>_count=<n>" (how often it has begun since the
+ * pipeline started). The stream script puts the detector into the pipeline
+ * only when a kind is wanted; when the settings change, this program ends
+ * with code 4 and the script builds the pipeline anew.
+ */
+#define SOUNDS 5
+#define SOUND_HOLD (10 * TICKS)		/* a sound is held this long after its end */
+#define SOUND_WRITE_EVERY (2 * TICKS)
+#define SOUND_LONGEST (600 * TICKS)	/* without news a sound is taken to be over after this */
+#define SOUND_SETTLE (20 * TICKS)	/* what is reported in the pipeline's first seconds is not counted */
+#define TAG(a, b, c, d) ((unsigned int)(a) | (unsigned int)(b) << 8 | (unsigned int)(c) << 16 | (unsigned int)(d) << 24)
+static const struct sound {
+	const char *tag, *setting, *key;
+} sounds[SOUNDS] = {
+	{ "ANML", "sound-anomaly", "anomaly" },
+	{ "BABY", "sound-baby-cry", "baby_cry" },
+	{ "DOGB", "sound-dog-bark", "dog_bark" },
+	{ "GLAS", "sound-glass-break", "glass_break" },
+	{ "SMOK", "sound-smoke-alarm", "smoke_alarm" },
+};
+static int sound_now = -1;		/* the kind that is sounding, or -1 */
+static int sound_for;			/* ticks since it began */
+static int sound_age;			/* ticks since the pipeline started */
+static int sound_hold[SOUNDS];		/* ticks it is still reported for */
+static unsigned int sound_count[SOUNDS];
+static int sound_changed;
+
+static void sound_event(unsigned int tag)
+{
+	int i;
+
+	if (tag == TAG('P', 'E', 'N', 'D'))	/* not yet a sound */
+		return;
+	if (sound_now >= 0) {		/* whatever was sounding is over */
+		sound_hold[sound_now] = SOUND_HOLD;
+		sound_now = -1;
+		sound_changed = 1;
+	}
+	if (!tag) {
+		dprintf(2, "gstrun: sound: over\n");
+		return;
+	}
+	/* the "something unusual" detector answers to the microphone coming on
+	 * (seen at every start, 30 Nov 2026) */
+	if (sound_age < SOUND_SETTLE) {
+		dprintf(2, "gstrun: sound: a report in the pipeline's first seconds is not counted\n");
+		return;
+	}
+	for (i = 0; i < SOUNDS; i++)
+		if (tag == TAG(sounds[i].tag[0], sounds[i].tag[1], sounds[i].tag[2], sounds[i].tag[3])) {
+			sound_now = i;
+			sound_for = 0;
+			sound_count[i]++;
+			sound_changed = 1;
+			dprintf(2, "gstrun: sound: %s BEGAN\n", sounds[i].key);
+			return;
+		}
+	dprintf(2, "gstrun: sound: a tag that is not known (%08x)\n", tag);
+}
+
+/* Which kinds are listened for is set ONCE, before the pipeline starts, and
+ * never on a running one: the detector starts its sensors anew at every
+ * change of the property, and doing that while its own thread is at work
+ * on the sound crashed this program in two of three tries (30 Nov 2026,
+ * with a recording fed in faster than time). So a change of the settings
+ * ends the pipeline (follow_sounds), and it is built anew. */
+static int sound_have, sound_applied[SOUNDS];
+
+static void prepare_sounds(GstElement *pipe, const char *dir)
+{
+	GstElement *e = gst_bin_get_by_name(pipe, "Sound");
+	char text[300], *p = text;
+	int i;
+
+	sound_have = e != 0;
+	p += snprintf(p, 40, "sensors-enabled");
+	for (i = 0; i < SOUNDS; i++) {
+		sound_applied[i] = setting_now(dir, sounds[i].setting, 0, 1) == 1;
+		p += snprintf(p, 40, ", %s=(boolean)%s", sounds[i].tag, sound_applied[i] ? "true" : "false");
+	}
+	if (!e) {
+		dprintf(2, "gstrun: sound detector not in this pipeline\n");
+		return;
+	}
+	gst_util_set_object_arg(e, "sensors-enabled", text);
+	gst_object_unref(e);
+	dprintf(2, "gstrun: sound detector found; it listens for: %s\n", text);
+}
+
+/* Once a tick. Returns 1 when the pipeline has to be built anew: the
+ * settings are no longer what it was started with. */
+static int follow_sounds(const char *dir, const char *state_file, int tick)
+{
+	static int since_write;
+	char text[400], *p;
+	int i, any = 0, differ = 0;
+
+	if (tick % TICKS == 0) {
+		for (i = 0; i < SOUNDS; i++) {
+			int want = setting_now(dir, sounds[i].setting, 0, 1) == 1;
+
+			any |= want;
+			differ |= want != sound_applied[i];
+		}
+		if (sound_have ? differ : any) {
+			dprintf(2, "gstrun: SOUNDS: the kinds of sound to listen for have changed: "
+				   "the pipeline is ended to be built anew\n");
+			return 1;
+		}
+	}
+	if (!sound_have)
+		return 0;
+	if (sound_age < SOUND_SETTLE)
+		sound_age++;
+	if (sound_now >= 0 && ++sound_for >= SOUND_LONGEST) {
+		dprintf(2, "gstrun: sound: nothing more was said about %s for ten minutes: taken to be over\n",
+			sounds[sound_now].key);
+		sound_event(0);
+	}
+	for (i = 0; i < SOUNDS; i++)
+		if (sound_hold[i] > 0 && --sound_hold[i] == 0)
+			sound_changed = 1;
+	since_write++;
+	if (sound_changed || since_write >= SOUND_WRITE_EVERY) {
+		p = text;
+		for (i = 0; i < SOUNDS; i++)
+			p += snprintf(p, 70, "%s=%d\n%s_count=%u\n", sounds[i].key, sound_now == i || sound_hold[i] > 0,
+				      sounds[i].key, sound_count[i]);
+		state_write(state_file, text);
+		sound_changed = 0;
+		since_write = 0;
+	}
+	return 0;
+}
+
+/* ---- messages from elements ---- */
+static void element_message(const GstStructure *st, const char *name)
+{
+	static int others;
+	int tag = 0;
+	char *text;
+
+	if (!strcmp(name, "GstAudioDetectEvent") && gst_structure_get_int(st, "audioevent", &tag)) {
+		sound_event((unsigned int)tag);
+		return;
+	}
+	/* what other elements say (night vision reports its frame rate): the
+	 * first few are written down, so that the log cannot grow from them */
+	if (others >= 10)
+		return;
+	others++;
+	text = gst_structure_to_string(st);
+	dprintf(2, "gstrun: message: %s\n", text ? text : name);
+	if (text)
+		g_free(text);
+}
+
+/* One tick's waiting on the bus: 0 when the tick is over, or the message
+ * that ends the pipeline (an error, or the end of the stream). One call for
+ * all three kinds of message, because a filtered pop throws away every
+ * message that is not of the kinds it was asked for. */
+static GstMessage *bus_tick(GstBus *bus)
+{
+	long start[2] = { 0, 0 }, now[2];
+	long long left = SECOND / TICKS;
+
+	clock_gettime(1, start);
+	for (;;) {
+		GstMessage *m = gst_bus_timed_pop_filtered(bus, left, GST_MESSAGE_ERROR | GST_MESSAGE_EOS | GST_MESSAGE_ELEMENT);
+		const GstStructure *st;
+		const char *name;
+
+		if (!m)
+			return 0;
+		st = gst_message_get_structure(m);
+		name = st ? gst_structure_get_name(st) : 0;
+		if (!name || !strcmp(name, "GstMessageError"))
+			return m;
+		element_message(st, name);
+		gst_mini_object_unref(m);
+		now[0] = now[1] = 0;
+		clock_gettime(1, now);
+		left = (long long)(SECOND / TICKS) - ((now[0] - start[0]) * 1000000000LL + (now[1] - start[1]));
+		if (left <= 0)
+			return 0;
+	}
+}
+
 /* ---- "list": an element's properties ---- */
 GstElement *gst_element_factory_make(const char *factory, const char *name);
 void **g_object_class_list_properties(void *object_class, unsigned int *count);
@@ -751,7 +1135,9 @@ struct param_spec {
 	const char *nick, *blurb;
 };
 
-static int list_properties(const char *factory)
+int gst_element_set_state(GstElement *element, int state);
+
+static int list_properties(const char *factory, int ready)
 {
 	GstElement *e;
 	struct param_spec **specs;
@@ -764,24 +1150,47 @@ static int list_properties(const char *factory)
 		return 1;
 	}
 	specs = (struct param_spec **)g_object_class_list_properties(*(void **)e, &count);
-	for (i = 0; i < count; i++)
+	/* READY: some elements only know what they have once they are set up */
+	if (ready)
+		dprintf(1, "(set to READY: returned %d)\n", gst_element_set_state(e, 2));
+	for (i = 0; i < count; i++) {
 		dprintf(1, "%-28s %-12s %s%s  %s\n", specs[i]->name, g_type_name(specs[i]->value_type),
 			specs[i]->flags & 1 ? "r" : "-", specs[i]->flags & 2 ? "w" : "-", specs[i]->blurb ? specs[i]->blurb : "");
+		/* a structure's value, as text */
+		if ((specs[i]->flags & 1) && !strcmp(g_type_name(specs[i]->value_type), "GstStructure")) {
+			GstStructure *value = 0;
+			char *text;
+
+			g_object_get(e, specs[i]->name, &value, (char *)0);
+			text = value ? gst_structure_to_string(value) : 0;
+			dprintf(1, "    = %s\n", text ? text : "(none)");
+			if (text)
+				g_free(text);
+			if (value)
+				gst_structure_free(value);
+		}
+		/* a number's or a switch's value */
+		if ((specs[i]->flags & 1) && (!strcmp(g_type_name(specs[i]->value_type), "gint") ||
+					      !strcmp(g_type_name(specs[i]->value_type), "guint") ||
+					      !strcmp(g_type_name(specs[i]->value_type), "gboolean"))) {
+			int value = 0;
+
+			g_object_get(e, specs[i]->name, &value, (char *)0);
+			dprintf(1, "    = %d\n", value);
+		}
+	}
+	if (ready)
+		gst_element_set_state(e, 1);
 	return 0;
 }
 
-#define GST_STATE_NULL 1
-#define GST_STATE_PLAYING 4
-#define GST_MESSAGE_EOS (1 << 0)
-#define GST_MESSAGE_ERROR (1 << 1)
-#define SECOND 1000000000ULL
 
 int main(int argc, char **argv, char **envp)
 {
 	GError *err = 0;
 	GstElement *pipe;
 	GstBus *bus;
-	int seconds, i, r, failed = 0, tick, motion = 0, private = 0;
+	int seconds, i, r, failed = 0, tick, motion = 0, private = 0, rebuild = 0;
 	char applied[8] = "0";
 
 	(void)envp;
@@ -790,7 +1199,7 @@ int main(int argc, char **argv, char **envp)
 		return 2;
 	}
 	if (!strcmp(argv[1], "list"))
-		return list_properties(argv[2]);
+		return list_properties(argv[2], argc > 3 && !strcmp(argv[3], "ready"));
 	seconds = atoi(argv[1]);
 	if (strstr(argv[2], "nightvision"))
 		prepare_alscal();
@@ -799,6 +1208,8 @@ int main(int argc, char **argv, char **envp)
 		geo_config = 0;
 	if (geo_config)
 		dprintf(2, "gstrun: the video chip is given %s as its configuration\n", geo_config);
+	if (argc >= 14)
+		prepare_second(argv[10]);
 	gst_init(0, 0);
 	pipe = gst_parse_launch(argv[2], &err);
 	if (err) {
@@ -815,20 +1226,22 @@ int main(int argc, char **argv, char **envp)
 		motion = motion_listen(pipe);
 		dprintf(2, "gstrun: motion detector %s\n", motion ? "found; reading its records" : "not in this pipeline");
 	}
+	if (argc >= 14)
+		prepare_sounds(pipe, argv[10]);
 	r = gst_element_set_state(pipe, GST_STATE_PLAYING);
 	dprintf(2, "gstrun: set PLAYING returned %d (0 is failure)\n", r);
 	if (!r)
 		return 1;
 	for (tick = 0; seconds <= 0 || tick < seconds * TICKS; tick++) {
-		GstMessage *m = gst_bus_timed_pop_filtered(bus, SECOND / TICKS,
-							   GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
+		GstMessage *m = bus_tick(bus);
 
 		if (m) {
 			char *dbg = 0;
 
 			err = 0;
-			gst_message_parse_error(m, &err, &dbg);
-			/* an end-of-stream message leaves err unset */
+			/* (the end of the stream is a message without a structure) */
+			if (gst_message_get_structure(m))
+				gst_message_parse_error(m, &err, &dbg);
 			dprintf(2, "gstrun: %s: %s (%s)\n", err ? "ERROR" : "end of stream",
 				err ? err->message : "", dbg ? dbg : "");
 			failed = 1;
@@ -850,6 +1263,11 @@ int main(int argc, char **argv, char **envp)
 				if (motion)
 					follow_zones(pipe, argv[10]);
 			}
+			if (argc >= 14 && (follow_sounds(argv[10], argv[13], tick) ||
+					   follow_second(argv[10], argv[11], tick))) {
+				rebuild = 1;
+				break;
+			}
 			if (argv[12][0] != '-')	/* "-": no picture state (a test beside the real pipeline) */
 				picture_state(argv[12], tick);
 		}
@@ -862,7 +1280,7 @@ int main(int argc, char **argv, char **envp)
 	}
 	r = gst_element_set_state(pipe, GST_STATE_NULL);
 	dprintf(2, "gstrun: stopped after %d s, set NULL returned %d\n", i, r);
-	return private ? 3 : failed;
+	return private ? 3 : rebuild ? 4 : failed;
 }
 
 #include "bionic_crt.h"

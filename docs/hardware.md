@@ -306,7 +306,9 @@ One three-colour light behind the front, driven by the LP5562. The chip runs sma
 
 `led_pattern` is on the chip's device in sysfs and takes writes from root only.
 
-There is also a dim green glow that does not come through the LP5562. It was seen with all three outputs and the chip's fourth output at 0 and no program running. It appears some seconds into the Linux start, about when the video chip comes up. The working guess is that the video chip switches it. Not proven.
+There is also a dim green glow that does not come through the LP5562 (all four outputs at 0, no program running). **It is wired to the picture sensor's power.** Shown on 30 Nov 2026 with a person watching: it goes dark when the video chip is put into reset, comes back when the chip is started again without any stream, and goes dark when the sensor is switched off through the video chip's pin 5 (Amazon's `gc6500_sensor_enable`). So it is a hardware "the sensor has power" light: software cannot switch it off while the camera gives a picture, and with privacy on (the chip is then in its loader state) it is out.
+
+The video chip's pins are driven with a vendor request on USB: `bmRequestType 0x41, bRequest 0x42, wValue <pin>, wIndex <level>`, then `0xc1 / 0x43` polled for the status (read in `libgc6500util.so`; the library uses it for pin 5 only).
 
 ## Sound hardware
 

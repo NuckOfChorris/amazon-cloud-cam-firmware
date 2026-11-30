@@ -145,6 +145,29 @@ images lack it.) Everything of "bench2", and:
                      settings record and record-space; speakd /clips);
                      "on post-fs-data: mkdir /data/bench/clips"; api 9
                      (bench25)
+                     The camera looks after itself: /bench/watchd
+                     (native/watchd.c, service "benchwatch": Wi-Fi, the
+                     control service or the camera started again when the
+                     network, the service or the picture stays away, with
+                     growing patience; logs in RAM cut back when they
+                     grow) and native/guard-init.sh as /bench/guard.sh
+                     (service "benchguard": a trial that nothing has
+                     confirmed after seven minutes is restarted, with
+                     nothing of ours needed but a shell). Wi-Fi is never
+                     left off after failed starts any more. Maintenance
+                     access (SSH) can be switched off (setting "ssh";
+                     three presses of the button give an hour). The
+                     updater refuses an image older than the one running
+                     unless the button was pressed. More in /health;
+                     api 10 (bench26)
+                     A second, small stream: gstrun gives the video chip
+                     Amazon's configuration with a second encoder added
+                     (made on the camera at every start, only with the
+                     setting "second-stream") and starts and tunes that
+                     channel; rtspserve serves it at /sub; speakd
+                     /second-stream, /second-size, /second-frame-rate,
+                     /second-bitrate; watchd no longer asks the control
+                     service in its first minute; api 11 (bench27)
   init.mt7628.rc     services "benchssh" (SSH on port 22, IPv4, key login
                      only) and "benchwifi" (driver, wpa_supplicant, DHCP;
                      does nothing until the owner has stored a network);
@@ -196,7 +219,7 @@ if "--wifi" in argv:
     del argv[i:i + 2]
     stream_dir = wifi_dir
 src_path, out_path = argv[:2]
-NAME = (b"bench25x" if trial_fail else b"bench25") if wifi_dir else b"bench2" if stream_dir else b"bench1"
+NAME = (b"bench27x" if trial_fail else b"bench27") if wifi_dir else b"bench2" if stream_dir else b"bench1"
 
 d = open(src_path, "rb").read()
 if d[:8] != b"ANDROID!":
@@ -549,6 +572,29 @@ service benchmdns /system/bin/sh /bench/mdns.sh
 	group root inet
 	seclabel u:r:shell:s0
 
+# BENCH: the camera looks after itself (native/watchd.c): no network address,
+# no answer from the control service or no picture for a long time means
+# Wi-Fi, the service or the camera is started again, with growing patience;
+# and the logs in RAM are cut back when they grow. Root: it restarts
+# services and the camera. The setting "watchdog" switches the restarting
+# off.
+service benchwatch /bench/watchd /tmp/watchd /tmp /data/bench/settings /data/bench/wifi/wpa.conf /tmp/wifid/driver-wait /tmp/state/stream 8555 /data/bench/watchd-count "/system/bin/stop benchwifi; sleep 2; /system/bin/start benchwifi" "/system/bin/stop benchspeak; sleep 1; /system/bin/start benchspeak" /system/bin/reboot
+	class main
+	user root
+	group root inet
+	seclabel u:r:shell:s0
+
+# BENCH: the last line of defence for an image on trial
+# (native/guard-init.sh): seven minutes after the start, a running slot that
+# is still not marked successful means a restart, which costs the trial a
+# try. It needs a shell and nothing else of ours.
+service benchguard /system/bin/sh /bench/guard.sh
+	class main
+	user root
+	group root
+	seclabel u:r:shell:s0
+	oneshot
+
 # BENCH: our own stream (native/stream-init.sh).""")
         add("bench/version", NAME + b"\n", 0o100644, template_file)
         add("bench/mdns.sh", open(os.path.join(wifi_dir, "mdns-init.sh"), "rb").read().replace(b"\r\n", b"\n"),
@@ -578,10 +624,12 @@ service benchmdns /system/bin/sh /bench/mdns.sh
             0o100755, template_file)
         add("bench/slot.sh", open(os.path.join(wifi_dir, "slot-init.sh"), "rb").read().replace(b"\r\n", b"\n"),
             0o100755, template_file)
+        add("bench/guard.sh", open(os.path.join(wifi_dir, "guard-init.sh"), "rb").read().replace(b"\r\n", b"\n"),
+            0o100755, template_file)
         # /system is system_a whichever slot the boot image was started from
         edit("fstab.mt7628", "by-name/system    /system", "by-name/system_a  /system")
         edit("fstab.mt7628", "wait,slotselect,verify", "wait,verify")
-        for prog in ("speak", "speakd", "spkbus", "mdnsd", "ledd", "keyd", "slotctl", "otad", "wifid"):
+        for prog in ("speak", "speakd", "spkbus", "mdnsd", "ledd", "keyd", "slotctl", "otad", "wifid", "watchd"):
             add("bench/" + prog, open(os.path.join(wifi_dir, prog), "rb").read(), 0o100755, template_file)
         add("bench/home", b"", 0o040755, template_dir)
         add("bench/home/.ssh", b"", 0o040700, template_dir)

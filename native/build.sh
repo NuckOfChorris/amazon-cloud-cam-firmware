@@ -45,6 +45,10 @@ mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o slotc
 mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o otad otad.c third-party/tweetnacl/tweetnacl.c
 # wifid: static, glibc. The list of Wi-Fi networks, and how Wi-Fi is.
 mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o wifid wifid.c
+# watchd: static, glibc. The camera looks after itself: network, control service, picture, logs.
+mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o watchd watchd.c
+# mempeek: static, glibc. A bench tool: reads the processor's registers (pin functions, GPIO).
+mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o mempeek mempeek.c
 # v4l2ctl: static, glibc. A bench tool: lists and sets the video chip's picture controls.
 mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o v4l2ctl v4l2ctl.c
 # keyd: static, glibc. The button: reset, and who may give the camera its login.

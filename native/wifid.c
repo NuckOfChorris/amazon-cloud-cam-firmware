@@ -661,7 +661,7 @@ int main(int argc, char **argv)
 	}
 	snprintf(path, sizeof(path), "%s/log", status_dir);
 	unlink(path);
-	if (!freopen(path, "w", stderr))
+	if (!freopen(path, "a", stderr))	/* appended: watchd cuts a log that grows */
 		return 1;
 	setvbuf(stderr, NULL, _IOLBF, 0);
 	/* our directory: root's, readable by the wifi user's group; in it the

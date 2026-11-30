@@ -19,6 +19,11 @@
  *     Both tracks carry the chip's clock, and sender reports (RTCP) every
  *     five seconds tie the two together so players keep sound and picture
  *     in step. A client may set up the video alone.
+ *   - A second, small picture at rtsp://<user>:<password>@<camera>:<port>/sub
+ *     while the video chip delivers one (the setting "second-stream", see
+ *     native/gstrun.c): the same H.264 and the same sound, the picture at
+ *     640 x 360 or 1280 x 720 and a few frames a second. 404 when it is not
+ *     switched on.
  *   - Transport: only RTP inside the RTSP connection ("interleaved", TCP).
  *     A client asking for UDP gets 461 and, like ffmpeg and VLC do, asks
  *     again for TCP. One connection, no extra ports, nothing to open.
@@ -105,6 +110,21 @@ static unsigned char sps[256], pps[256];	/* without start codes */
 static int sps_len, pps_len;
 static unsigned short seq, seq_a;
 static unsigned int ssrc, ssrc_a;
+/* The second, small picture (the video chip's mux channel 1, when
+ * native/gstrun.c has started it): its boxes carry stream id 1 in their
+ * header, the stream's own carry 0. It is served to clients that asked for
+ * the path /sub, with the same sound. Everything else here (the state file,
+ * the key frame kept for a still picture, the clips) is the stream's. */
+#define SECOND_PATH "/sub"
+#define SECOND_STALE_MS 5000		/* no box of it for this long: it is not there */
+static unsigned char sps_b[256], pps_b[256];
+static int sps_b_len, pps_b_len;
+static unsigned short seq_b;
+static unsigned int ssrc_b;
+static long long last_second_ms = -100000;
+static unsigned long long second_ts;
+static unsigned int v2_packets, v2_bytes;
+static unsigned long second_frames;
 static unsigned long frames, keyframes;
 static const char *state_path;	/* $STREAM_STATE: where to say who is watching, or NULL */
 static const char *keyframe_path;	/* $STREAM_KEYFRAME: where the latest key frame is kept, or NULL */
@@ -150,6 +170,7 @@ static long long clip_ms_max = CLIP_MS_MAX;
 static struct client {
 	int fd;			/* -1: free */
 	int state;		/* 0 connected, 1 set up, 2 playing */
+	int sub;		/* asked for the second, small picture */
 	int started;		/* has had its first key frame */
 	int channel;		/* interleaved channel for video RTP, -1: not set up */
 	int achannel;		/* the same for audio */
@@ -321,6 +342,17 @@ static int reply(struct client *c, const char *cseq, const char *status, const c
 }
 
 /* One complete request (headers only, NUL-terminated). Returns -1 to close. */
+/* Does this URL name the second picture? Its path, behind the host, begins
+ * with /sub. */
+static int names_second(const char *url)
+{
+	const char *p = strstr(url, "://");
+	size_t n = strlen(SECOND_PATH);
+
+	p = p ? strchr(p + 3, '/') : url;
+	return p && !strncmp(p, SECOND_PATH, n) && (p[n] == 0 || p[n] == '/' || p[n] == '?');
+}
+
 static int handle_request(struct client *c, char *req)
 {
 	char method[16], url[300], cseq[32], val[300];
@@ -349,18 +381,29 @@ static int handle_request(struct client *c, char *req)
 		int audio = now_ms() - last_audio_ms < 3000;
 		int talk = header(req, "Require", val, sizeof(val)) && strstr(val, "www.onvif.org/ver20/backchannel");
 		size_t ul = strlen(url);
+		const unsigned char *sp = sps;
 
-		if (sps_len < 4 || !pps_len)
-			return reply(c, cseq, "503 Service Unavailable", NULL, "Retry-After: 2\r\n");
-		base64(sps, sps_len, b64s);
-		base64(pps, pps_len, b64p);
+		c->sub = names_second(url);
+		if (c->sub) {
+			/* the second picture is only there while it is switched on */
+			if (now_ms() - last_second_ms > SECOND_STALE_MS || sps_b_len < 4 || !pps_b_len)
+				return reply(c, cseq, "404 Not Found", NULL, "");
+			sp = sps_b;
+			base64(sps_b, sps_b_len, b64s);
+			base64(pps_b, pps_b_len, b64p);
+		} else {
+			if (sps_len < 4 || !pps_len)
+				return reply(c, cseq, "503 Service Unavailable", NULL, "Retry-After: 2\r\n");
+			base64(sps, sps_len, b64s);
+			base64(pps, pps_len, b64p);
+		}
 		snprintf(sdp, sizeof(sdp),
 			 "v=0\r\no=- %s 1 IN IP4 0.0.0.0\r\ns=Cloud Cam\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n"
 			 "a=control:*\r\na=range:npt=0-\r\n"
 			 "m=video 0 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\n"
 			 "a=fmtp:96 packetization-mode=1;profile-level-id=%02x%02x%02x;sprop-parameter-sets=%s,%s\r\n"
 			 "a=control:track1\r\n%s%s",
-			 c->session, sps[1], sps[2], sps[3], b64s, b64p,
+			 c->session, sp[1], sp[2], sp[3], b64s, b64p,
 			 audio ? "m=audio 0 RTP/AVP 97\r\na=rtpmap:97 opus/48000/2\r\n"
 				 "a=fmtp:97 sprop-stereo=0;stereo=0\r\na=control:track2\r\n" : "",
 			 talk ? "m=audio 0 RTP/AVP 8 0\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\n"
@@ -377,6 +420,9 @@ static int handle_request(struct client *c, char *req)
 
 		if (!header(req, "Transport", val, sizeof(val)) || !strstr(val, "RTP/AVP/TCP"))
 			return reply(c, cseq, "461 Unsupported Transport", NULL, "");
+		/* (a client that sets up without having asked for a description) */
+		if (c->state < 1)
+			c->sub = names_second(url);
 		p = strstr(val, "interleaved=");
 		if (p && sscanf(p, "interleaved=%d-%d", &a, &b) < 1)
 			a = is_talk ? 4 : is_audio ? 2 : 0;
@@ -392,7 +438,7 @@ static int handle_request(struct client *c, char *req)
 			c->state = 1;
 		return reply(c, cseq, "200 OK", NULL,
 			     "Transport: RTP/AVP/TCP;unicast;interleaved=%d-%d;ssrc=%08X\r\nSession: %s;timeout=60\r\n",
-			     a, a + 1, is_audio ? ssrc_a : ssrc, c->session);
+			     a, a + 1, is_audio ? ssrc_a : c->sub ? ssrc_b : ssrc, c->session);
 	}
 	if (!strcmp(method, "PLAY")) {
 		if (c->state < 1)
@@ -891,8 +937,10 @@ static size_t annexb(size_t o, const unsigned char **nal, const size_t *len, int
 }
 
 /* Split the access unit at its start codes; note SPS and PPS; leave out type 14. */
-static int split(const unsigned char *p, size_t n, const unsigned char **nal, size_t *len, int *is_key)
+static int split(const unsigned char *p, size_t n, const unsigned char **nal, size_t *len, int *is_key, int second)
 {
+	unsigned char *sps_to = second ? sps_b : sps, *pps_to = second ? pps_b : pps;
+	int *sps_n = second ? &sps_b_len : &sps_len, *pps_n = second ? &pps_b_len : &pps_len;
 	size_t i = 0, start = 0;
 	int count = 0, have = 0;
 
@@ -912,12 +960,12 @@ static int split(const unsigned char *p, size_t n, const unsigned char **nal, si
 					if (type == 5)
 						*is_key = 1;
 					if (type == 7 && l <= sizeof(sps)) {
-						memcpy(sps, p + start, l);
-						sps_len = l;
+						memcpy(sps_to, p + start, l);
+						*sps_n = l;
 					}
 					if (type == 8 && l <= sizeof(pps)) {
-						memcpy(pps, p + start, l);
-						pps_len = l;
+						memcpy(pps_to, p + start, l);
+						*pps_n = l;
 					}
 					if (type != 14 && count < MAXNALS) {
 						nal[count] = p + start;
@@ -1025,7 +1073,10 @@ static void send_reports(void)
 
 		if (c->fd < 0 || c->state != 2 || !c->started)
 			continue;
-		if (c->channel >= 0 && video_ts)
+		if (c->channel >= 0 && c->sub && second_ts)
+			bad = send_report(c, c->channel + 1, ssrc_b, second_ts, (unsigned int)second_ts, v2_packets,
+					  v2_bytes);
+		else if (c->channel >= 0 && !c->sub && video_ts)
 			bad = send_report(c, c->channel + 1, ssrc, video_ts, (unsigned int)video_ts, v_packets, v_bytes);
 		if (!bad && c->achannel >= 0 && audio_ts)
 			bad = send_report(c, c->achannel + 1, ssrc_a, audio_ts, (unsigned int)(audio_ts * 8 / 15),
@@ -1056,6 +1107,12 @@ int main(int argc, char **argv)
 		ssrc_a ^= 2;
 	random_hex(hex, 2);
 	seq_a = strtoul(hex, NULL, 16);
+	random_hex(hex, 4);
+	ssrc_b = strtoul(hex, NULL, 16) ^ 4;
+	if (ssrc_b == ssrc || ssrc_b == ssrc_a)
+		ssrc_b ^= 8;
+	random_hex(hex, 2);
+	seq_b = strtoul(hex, NULL, 16);
 	load_credentials();
 	lfd = socket(AF_INET, SOCK_STREAM, 0);
 	setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -1106,7 +1163,7 @@ int main(int argc, char **argv)
 		size_t len[MAXNALS], o;
 		unsigned int size, off, ts;
 		unsigned short s;
-		int key, r, count, maxfd = lfd;
+		int key, r, count, second, maxfd = lfd;
 		struct timeval wait = { 1, 0 };
 		long long now;
 		fd_set fds;
@@ -1178,25 +1235,36 @@ int main(int argc, char **argv)
 		}
 		if (box[12] != 0 || box[13] != 2)	/* sample type 2: H.264 */
 			continue;
-		video_ts = be64(box + 20);
+		/* stream id 0: the stream. 1: the second, small picture. Any other
+		 * is not ours to serve. */
+		if (box[14] != 0 || box[15] > 1)
+			continue;
+		second = box[15];
 		ts = be32(box + 24);			/* low half of the 90 kHz time stamp */
 		off = 28;
 		if (off + 8 <= size && !memcmp(box + off + 4, "qmed", 4))
 			off += be32(box + off);
 		if (off >= size)
 			continue;
-		count = split(box + off, size - off, nal, len, &key);
-		frames++;
-		keyframes += key;
-		last_frame_ms = now_ms();
+		count = split(box + off, size - off, nal, len, &key, second);
+		if (second) {
+			second_ts = be64(box + 20);
+			second_frames++;
+			last_second_ms = now_ms();
+		} else {
+			video_ts = be64(box + 20);
+			frames++;
+			keyframes += key;
+			last_frame_ms = now_ms();
+		}
 		if (!count)
 			continue;
-		if (key)
+		if (key && !second)
 			keep_keyframe(nal, len, count, last_frame_ms);
 
 		/* The frame once, as interleaved RTP packets on channel 0; the
 		 * channel byte is set per client when sending. */
-		s = seq;
+		s = second ? seq_b : seq;
 		o = 0;
 		for (i = 0; i < count; i++)
 			o = put_nal(o, 0, i == count - 1, ts, &s, nal[i], len[i]);
@@ -1205,19 +1273,19 @@ int main(int argc, char **argv)
 			int bad = 0;
 			size_t q;
 
-			if (c->fd < 0 || c->state != 2 || c->channel < 0)
+			if (c->fd < 0 || c->state != 2 || c->channel < 0 || c->sub != second)
 				continue;
 			if (!c->started) {
-				unsigned short ps = seq - 2;
+				unsigned short ps = (second ? seq_b : seq) - 2;
 				size_t po;
 
-				if (!key || !sps_len || !pps_len)
+				if (!key || (second ? !sps_b_len || !pps_b_len : !sps_len || !pps_len))
 					continue;
 				/* SPS and PPS first, numbered just before this frame; the
 				 * key frame may not carry them itself, and twice does no harm.
 				 * Built in out[] behind the frame. */
-				po = put_nal(o, c->channel, 0, ts, &ps, sps, sps_len);
-				po = put_nal(po, c->channel, 0, ts, &ps, pps, pps_len);
+				po = put_nal(o, c->channel, 0, ts, &ps, second ? sps_b : sps, second ? sps_b_len : sps_len);
+				po = put_nal(po, c->channel, 0, ts, &ps, second ? pps_b : pps, second ? pps_b_len : pps_len);
 				bad = send_all(c->fd, out + o, po - o);
 				c->started = 1;
 			}
@@ -1230,6 +1298,12 @@ int main(int argc, char **argv)
 				drop(c, "too slow or gone");
 			else
 				c->sent += o;
+		}
+		if (second) {
+			v2_packets += (unsigned short)(s - seq_b);
+			v2_bytes += o;
+			seq_b = s;
+			continue;
 		}
 		if (clips_dir && sps_len && pps_len) {
 			size_t n = annexb(o, nal, len, count, key);
@@ -1248,7 +1322,7 @@ int main(int argc, char **argv)
 		}
 	}
 	clip_close(now_ms(), 1);
-	fprintf(stderr, "rtspserve: input ended after %lu frames (%lu key frames), %lu clips\n", frames, keyframes,
-		clips_made);
+	fprintf(stderr, "rtspserve: input ended after %lu frames (%lu key frames), %lu of the second picture, %lu clips\n",
+		frames, keyframes, second_frames, clips_made);
 	return 0;
 }
