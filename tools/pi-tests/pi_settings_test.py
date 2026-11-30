@@ -235,6 +235,17 @@ try:
     for name in ("second-stream", "second-size", "second-frame-rate", "second-bitrate"):
         os.remove(f"{T}/settings/{name}")
 
+    # sound against picture (api 12)
+    check("status: sound-advance 90 to begin with", status().get("sound_advance") == 90, str(status()))
+    for good in (0, 500, 120):
+        check(f"/sound-advance: {good} is stored", call("PUT", "/sound-advance", str(good)) == (200, str(good)) and
+              stored("sound-advance") == str(good) and status().get("sound_advance") == good)
+    for bad in ("501", "-1", "abc", ""):
+        code, text = call("PUT", "/sound-advance", bad)
+        check(f"/sound-advance: {bad!r} is refused and changes nothing", code == 400 and stored("sound-advance") == "120",
+              f"{code} {text}")
+    os.remove(f"{T}/settings/sound-advance")
+
     # sounds
     def motion():
         code, text = call("GET", "/motion")

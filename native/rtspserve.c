@@ -24,6 +24,11 @@
  *     native/gstrun.c): the same H.264 and the same sound, the picture at
  *     640 x 360 or 1280 x 720 and a few frames a second. 404 when it is not
  *     switched on.
+ *   - Sound against picture: the sound's time stamps are moved earlier by
+ *     the setting "sound-advance" (the chip marks sound late), and a sound
+ *     packet is sent only when a frame of its moment has gone out (frames
+ *     arrive later than the sound of the same moment). See the notes at
+ *     SOUND_ADVANCE_DEFAULT below.
  *   - Transport: only RTP inside the RTSP connection ("interleaved", TCP).
  *     A client asking for UDP gets 461 and, like ffmpeg and VLC do, asks
  *     again for TCP. One connection, no extra ports, nothing to open.
@@ -125,6 +130,30 @@ static long long last_second_ms = -100000;
 static unsigned long long second_ts;
 static unsigned int v2_packets, v2_bytes;
 static unsigned long second_frames;
+/* Sound against picture (measured 30 Nov 2026 with the infrared filter's
+ * click, which the microphone hears at the moment the picture changes; see
+ * docs/reports/2026-11-30-sound-and-picture.md):
+ *  - the video chip stamps the sound about a tenth of a second late. Its
+ *    time stamps are moved earlier here by the setting "sound-advance"
+ *    (milliseconds, SOUND_ADVANCE_DEFAULT without one);
+ *  - a picture frame arrives here about 0.3 s after the sound of the same
+ *    moment (the encoder takes that long). A player that goes by the time
+ *    stamps does not mind, one that plays what arrives does. So a sound
+ *    packet is held back until a frame of its moment or a later one has
+ *    been sent, SOUND_HOLD_MAX_MS at the longest. */
+#define SOUND_ADVANCE_DEFAULT 90
+#define SOUND_ADVANCE_MAX 500
+#define SOUND_HOLD_MAX_MS 600
+#define SOUND_QUEUE 32			/* packets of 60 ms: more than the longest hold */
+#define SOUND_LOOK_MS 1000		/* how often the setting is read */
+static struct held_sound {
+	unsigned char pkt[4 + 12 + PAYLOAD];
+	unsigned int len;		/* of the Opus data */
+	unsigned long long ts;		/* its moment on the chip's 90 kHz clock, after the advance */
+	long long came_ms;
+} held[SOUND_QUEUE];
+static int held_first, held_count;
+static long sound_advance = SOUND_ADVANCE_DEFAULT;
 static unsigned long frames, keyframes;
 static const char *state_path;	/* $STREAM_STATE: where to say who is watching, or NULL */
 static const char *keyframe_path;	/* $STREAM_KEYFRAME: where the latest key frame is kept, or NULL */
@@ -988,12 +1017,52 @@ static unsigned long long be64(const unsigned char *p)
 	return ((unsigned long long)be32(p) << 32) | be32(p + 4);
 }
 
-/* One audio qbox: one Opus packet to every playing client that asked for sound. */
+/* One held sound packet to every playing client that asked for sound. */
+static void sound_send(struct held_sound *h)
+{
+	int i;
+
+	for (i = 0; i < MAXCLIENTS; i++) {
+		struct client *c = &clients[i];
+
+		if (c->fd < 0 || c->state != 2 || c->achannel < 0 || !c->started)
+			continue;
+		if (hold_back && i == echo_client && last_audio_ms - talk_ms < 500)
+			continue;	/* his own voice, coming back from the speaker */
+		h->pkt[1] = c->achannel;
+		if (send_all(c->fd, h->pkt, 16 + h->len))
+			drop(c, "too slow or gone");
+		else
+			c->sent += 16 + h->len;
+	}
+	audio_ts = h->ts;
+	a_packets++;
+	a_bytes += h->len;
+}
+
+/* Send the held sound whose moment the picture has reached, and what has
+ * waited long enough whatever the picture does. */
+static void sound_release(long long now)
+{
+	while (held_count) {
+		struct held_sound *h = &held[held_first];
+
+		if (h->ts > video_ts && now - h->came_ms < SOUND_HOLD_MAX_MS)
+			break;
+		sound_send(h);
+		held_first = (held_first + 1) % SOUND_QUEUE;
+		held_count--;
+	}
+}
+
+/* One audio qbox: one Opus packet, kept until the picture has caught up. */
 static void audio_box(unsigned int size)
 {
-	unsigned char pkt[4 + 12 + PAYLOAD];
+	static long long looked_ms = -100000;
+	struct held_sound *h;
+	unsigned char *pkt;
+	unsigned long long moment;
 	unsigned int off = 28, len, ts;
-	int i;
 
 	if (off + 8 <= size && !memcmp(box + off + 4, "qmed", 4))
 		off += be32(box + off);
@@ -1002,9 +1071,26 @@ static void audio_box(unsigned int size)
 	len = be32(box + off);
 	if (!len || len > size - off - 8 || len > PAYLOAD)
 		return;
-	audio_ts = be64(box + 20);
 	last_audio_ms = now_ms();
-	ts = (unsigned int)(audio_ts * 8 / 15);		/* 90 kHz to Opus's 48 kHz */
+	if (settings_dir && last_audio_ms - looked_ms >= SOUND_LOOK_MS) {
+		long v = file_number(settings_dir, "sound-advance", SOUND_ADVANCE_DEFAULT);
+
+		looked_ms = last_audio_ms;
+		sound_advance = v < 0 || v > SOUND_ADVANCE_MAX ? SOUND_ADVANCE_DEFAULT : v;
+	}
+	moment = be64(box + 20);
+	moment = moment > (unsigned long long)sound_advance * 90 ? moment - sound_advance * 90 : 0;
+	if (held_count == SOUND_QUEUE) {	/* cannot be: the oldest goes out to make room */
+		sound_send(&held[held_first]);
+		held_first = (held_first + 1) % SOUND_QUEUE;
+		held_count--;
+	}
+	h = &held[(held_first + held_count) % SOUND_QUEUE];
+	pkt = h->pkt;
+	h->len = len;
+	h->ts = moment;
+	h->came_ms = last_audio_ms;
+	ts = (unsigned int)(moment * 8 / 15);		/* 90 kHz to Opus's 48 kHz */
 	pkt[0] = '$';
 	pkt[2] = (12 + len) >> 8;
 	pkt[3] = 12 + len;
@@ -1022,21 +1108,8 @@ static void audio_box(unsigned int size)
 	pkt[15] = ssrc_a;
 	memcpy(pkt + 16, box + off + 8, len);
 	seq_a++;
-	a_packets++;
-	a_bytes += len;
-	for (i = 0; i < MAXCLIENTS; i++) {
-		struct client *c = &clients[i];
-
-		if (c->fd < 0 || c->state != 2 || c->achannel < 0 || !c->started)
-			continue;
-		if (hold_back && i == echo_client && last_audio_ms - talk_ms < 500)
-			continue;	/* his own voice, coming back from the speaker */
-		pkt[1] = c->achannel;
-		if (send_all(c->fd, pkt, 16 + len))
-			drop(c, "too slow or gone");
-		else
-			c->sent += 16 + len;
-	}
+	held_count++;
+	sound_release(last_audio_ms);
 }
 
 /* A sender report: this RTP time stamp of this track is that wall-clock time. */
@@ -1305,6 +1378,7 @@ int main(int argc, char **argv)
 			seq_b = s;
 			continue;
 		}
+		sound_release(last_frame_ms);
 		if (clips_dir && sps_len && pps_len) {
 			size_t n = annexb(o, nal, len, count, key);
 

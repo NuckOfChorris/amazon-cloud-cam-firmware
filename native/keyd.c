@@ -99,7 +99,8 @@ static const char *const forgotten[] = { "speaker-volume", "mic-volume", "night-
 					 "key-frame-distance", "frame-rate", "privacy", "light", "light-colour",
 					 "motion-zones", "record", "record-space", "ssh", "watchdog", "sound-baby-cry",
 					 "sound-dog-bark", "sound-glass-break", "sound-smoke-alarm", "sound-anomaly",
-					 "second-stream", "second-size", "second-frame-rate", "second-bitrate" };
+					 "second-stream", "second-size", "second-frame-rate", "second-bitrate",
+					 "sound-advance" };
 
 /* Milliseconds on the clock that only runs forward. "long long": a 32-bit
  * long, which is what this camera has, overflows after 24.86 days. */

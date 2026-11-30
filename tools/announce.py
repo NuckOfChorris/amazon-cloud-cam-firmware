@@ -29,6 +29,7 @@ microphone volume and the day/night choice.
     python announce.py <credentials file> <host> clip-delete <name>
     python announce.py <credentials file> <host> second-stream [on|off]      (a second, small picture at rtsp://<camera>:8554/sub)
     python announce.py <credentials file> <host> second-size [640x360|1280x720] | second-frame-rate [1-15] | second-bitrate [kbit/s]
+    python announce.py <credentials file> <host> sound-advance [ms]          (how much earlier the stream's sound is marked; 90)
     python announce.py <credentials file> <host> ssh [on|off]                (maintenance access: the SSH server)
     python announce.py <credentials file> <host> watchdog [on|off]           (the camera restarts what stays away)
     python announce.py <credentials file> <host> sound-baby-cry|sound-dog-bark|sound-glass-break|sound-smoke-alarm|sound-anomaly [on|off]
@@ -129,7 +130,7 @@ elif action in ("mic-volume", "night-vision", "status-light", "ir-fixed", "ir-le
                 "mirror", "privacy", "light", "bitrate", "key-frame-distance", "frame-rate", "light-colour", "record",
                 "record-space", "ssh", "watchdog", "sound-baby-cry", "sound-dog-bark", "sound-glass-break",
                 "sound-smoke-alarm", "sound-anomaly", "second-stream", "second-size", "second-frame-rate",
-                "second-bitrate"):
+                "second-bitrate", "sound-advance"):
     status, text = call("PUT", "/" + action, rest[0].encode()) if rest else call("GET", "/" + action)
 else:
     sys.exit("unknown action")

@@ -995,9 +995,13 @@ Added after the above (`bench26`), details in [control-api.md](control-api.md):
 
 - **A watchdog of our own** (`watchd`): no network address, no answer from the control service or no picture for a long time means Wi-Fi, the service or the camera is started again, with a patience that doubles at each restart so that a router that is off does not make the camera restart all day. It also cuts back the logs in RAM.
 - **The trial's last line of defence.** Reading the kernel's watchdog driver showed that the hardware timer is only started when a program opens the device, which Android's `watchdogd` does about eight seconds into the start, and that it is then fed whatever our programs do. So an update whose programs do not run would have sat there for ever. A shell script that needs none of them now restarts a camera whose slot is still on trial after seven minutes.
-- **What is left of that gap** is the kernel's first ten seconds. A change to the bootloader for it is written (`tools/uboot-build/apply_bench10.py`: the timer armed for a minute across the jump) and its one doubtful step was shown to work from the running Linux: the timer counts down from its limit, so Linux's driver writing its smaller limit under a running count fires nothing. It was then built and run from RAM: with the normal image Linux took the watchdog over and stayed up; with a test image that never starts the watchdog program the camera was reset 60 s after the jump and came back through the installed build. It is not installed in a bootloader slot.
+- **What is left of that gap** is the kernel's first ten seconds. A change to the bootloader for it is written (`tools/uboot-build/apply_bench10.py`: the timer armed for a minute across the jump) and its one doubtful step was shown to work from the running Linux: the timer counts down from its limit, so Linux's driver writing its smaller limit under a running count fires nothing. It was then built and run from RAM: with the normal image Linux took the watchdog over and stayed up; with a test image that never starts the watchdog program the camera was reset 60 s after the jump and came back through the installed build. After that it was written to both bootloader slots, one at a time, with the same tests through the camera's own first-stage loader in between.
 - **Maintenance access with a switch**, and **no going back without the button**: an image older than the running one is refused unless somebody pressed the camera's button in the last five minutes.
 - **Sound detection** with Amazon's own detector. Two things were learned the hard way: the detector crashes when told a new choice of sounds while it runs, and GStreamer's filtered pop of the message bus throws away every message of a kind it was not asked for, so two filtered pops in turn lose each other's messages.
+
+## Sound against picture
+
+A check of the stream said that sound and picture were 0.3 s apart. Measuring it needed an event that is both heard and seen: forcing night vision moves the infrared filter, which clicks at the moment the picture's brightness jumps. That showed two separate things. The video chip marks sound about a tenth of a second late (the click came 129 to 144 ms after the picture's change), and a frame simply arrives 0.3 s after the sound of its moment because encoding takes that long. The stream server now moves the sound's time stamps earlier by a setting (90 ms) and holds sound until the picture of its moment has gone out. After it the click is 28 to 44 ms behind the change. See [control-api.md](control-api.md#sound-against-picture).
 
 ## Safety rules and the reasons behind them
 
@@ -1051,7 +1055,6 @@ These are the rules the project ran on. Each one has a reason that was learned t
 - **Clips have no sound**, and a clip being written when the stream restarts is lost.
 - **Seen and heard by nobody yet:** the front light as a lamp, the red light of privacy, a clip started by real movement.
 - **The echo canceller's two switches** are files only, not in the control service.
-- **The bootloader's watchdog hand-over** (the tenth change set): built and proven from RAM, not installed in a bootloader slot.
 - **Sound detection with real sounds**: built, tested with a recording only.
 
 ### Not tested

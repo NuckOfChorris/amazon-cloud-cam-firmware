@@ -31,7 +31,8 @@
  *                         /status and sounds in /motion; api 11: the
  *                         second stream: /second-stream, /second-size,
  *                         /second-frame-rate, /second-bitrate, second_...
- *                         in /status, rtsp_second_path here)
+ *                         in /status, rtsp_second_path here; api 12:
+ *                         /sound-advance, sound_advance in /status)
  *                         (id, name and firmware from the info file that the
  *                         Ethernet start-up script writes)
  *   POST /play            body: a WAV file (16-bit samples, one or two
@@ -110,6 +111,11 @@
  *   GET  /watchdog        on               the camera starts Wi-Fi, this
  *                         service or itself again when the network, this
  *                         service or the picture stays away (native/watchd.c)
+ *   GET  /sound-advance   90               milliseconds, 0 to 500, by which the
+ *                         stream's sound is marked earlier than the video
+ *                         chip marks it (the chip marks it about a tenth of
+ *                         a second late against the picture). Followed
+ *                         within a second (native/rtspserve.c)
  *   GET  /second-stream   off              on: the video chip encodes the
  *                         picture a second time, small, and the stream
  *                         server offers it at rtsp://<camera>:<port>/sub
@@ -390,6 +396,7 @@ static const struct setting {
 	{ "/sound-smoke-alarm", "sound-smoke-alarm", 0, 1, 0, 1 },
 	{ "/sound-anomaly", "sound-anomaly", 0, 1, 0, 1 },
 	{ "/ssh", "ssh", 0, 1, 1, 1 },			/* followed by native/ssh-init.sh */
+	{ "/sound-advance", "sound-advance", 0, 500, 90, 0 },	/* milliseconds; followed by native/rtspserve.c */
 	{ "/second-stream", "second-stream", 0, 1, 0, 1 },	/* the three: followed by native/gstrun.c */
 	{ "/second-frame-rate", "second-frame-rate", 1, 15, 5, 0 },
 	{ "/second-bitrate", "second-bitrate", 100, 2000, 300, 0 },	/* kbit/s */
@@ -1810,7 +1817,7 @@ static void serve(int fd)
 				"\"sound_baby_cry\": %s, \"sound_dog_bark\": %s, \"sound_glass_break\": %s, "
 				"\"sound_smoke_alarm\": %s, \"sound_anomaly\": %s, "
 				"\"second_stream\": %s, \"second_size\": \"%s\", \"second_frame_rate\": %d, "
-				"\"second_bitrate\": %d}\n",
+				"\"second_bitrate\": %d, \"sound_advance\": %d}\n",
 				playing() ? "true" : "false", read_volume(), read_setting("mic-volume", 10, 12),
 				night_names[read_setting("night-vision", 0, 2)], viewers(),
 				read_setting("status-light", 1, 1) ? "true" : "false",
@@ -1831,7 +1838,8 @@ static void serve(int fd)
 				setting_value("sound-smoke-alarm") ? "true" : "false",
 				setting_value("sound-anomaly") ? "true" : "false",
 				setting_value("second-stream") ? "true" : "false", second_size(),
-				setting_value("second-frame-rate"), setting_value("second-bitrate"));
+				setting_value("second-frame-rate"), setting_value("second-bitrate"),
+				setting_value("sound-advance"));
 		} else if (!strcmp(path, "/motion-zones") && !strcmp(method, "GET")) {
 			char zones[ZONES_TEXT_MAX + 1];
 

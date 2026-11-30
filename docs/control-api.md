@@ -18,6 +18,7 @@ The Home Assistant integration that uses all of this is in a separate repository
 - [Control service](#control-service)
 - [Claiming: giving the camera its login](#claiming-giving-the-camera-its-login)
 - [Settings kept on the camera](#settings-kept-on-the-camera)
+- [Sound against picture](#sound-against-picture)
 - [The second stream](#the-second-stream)
 - [Sounds](#sounds)
 - [Looking after itself](#looking-after-itself)
@@ -79,6 +80,7 @@ A request without a good login gets `401 Unauthorized` with a `WWW-Authenticate:
 | 8 | `bench24` | `/motion-zones`; `/snapshot` |
 | 9 | `bench25` | `/record`, `/record-space`, `/clips` |
 | 10 | `bench26` | `/ssh`, `/watchdog`; the five `/sound-...` settings, `sound_...` in `/status`, `sounds` in `/motion`; `ssh_button`, `button_pressed` in `/status`; more in `/health` |
+| 12 | `bench28` | `/sound-advance`; `sound_advance` in `/status` |
 | 11 | `bench27` | The second stream: `/second-stream`, `/second-size`, `/second-frame-rate`, `/second-bitrate`; `second_...` in `/status`; `rtsp_second_path` in `/info` |
 
 The level is defined in one place, `native/api-level.h`, which the control service and the announcement both use.
@@ -91,8 +93,8 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 
 | Request | Body | Answer (status 200 unless noted) | Effect |
 |---|---|---|---|
-| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench27", "rtsp_port": 8554, "rtsp_second_path": "/sub", "api": 11}` | Which unit this is. `rtsp_second_path`: where the stream server offers the second, small stream when it is switched on. `id` is the unit's hardware address as twelve hexadecimal digits |
-| `GET /status` | | `{"playing": false, "speaker_volume": 60, "mic_volume": 10, "night_vision": "auto", "viewers": 0, "status_light": true, "ir_fixed": false, "ir_level": 50, "motion": false, "motion_sensitivity": 66, "motion_level": 0, "motion_zones": "", "motion_zones_max": 4, "night": false, "light_level": 57, "flip": false, "mirror": false, "bitrate": 3146, "key_frame_distance": 30, "frame_rate": 30, "privacy": false, "light": false, "light_colour": "ffffff", "record": false, "record_space": 200, "ssh": true, "ssh_button": false, "button_pressed": false, "watchdog": true, "sound_baby_cry": false, "sound_dog_bark": false, "sound_glass_break": false, "sound_smoke_alarm": false, "sound_anomaly": false, "second_stream": false, "second_size": "640x360", "second_frame_rate": 5, "second_bitrate": 300}` | `ssh_button`: maintenance access is on for an hour because the button was pressed three times. `button_pressed`: the button was pressed in the last five minutes. `viewers`: how many clients are playing the stream. `motion`: see `/motion`; `null` while the detector is not running. `night`: whether the picture is in night vision now (`null` without a pipeline). `light_level`: the light sensor in lux (`null` without a reading). With privacy on, `motion`, `night` and `light_level` are `null` |
+| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench28", "rtsp_port": 8554, "rtsp_second_path": "/sub", "api": 12}` | Which unit this is. `rtsp_second_path`: where the stream server offers the second, small stream when it is switched on. `id` is the unit's hardware address as twelve hexadecimal digits |
+| `GET /status` | | `{"playing": false, "speaker_volume": 60, "mic_volume": 10, "night_vision": "auto", "viewers": 0, "status_light": true, "ir_fixed": false, "ir_level": 50, "motion": false, "motion_sensitivity": 66, "motion_level": 0, "motion_zones": "", "motion_zones_max": 4, "night": false, "light_level": 57, "flip": false, "mirror": false, "bitrate": 3146, "key_frame_distance": 30, "frame_rate": 30, "privacy": false, "light": false, "light_colour": "ffffff", "record": false, "record_space": 200, "ssh": true, "ssh_button": false, "button_pressed": false, "watchdog": true, "sound_baby_cry": false, "sound_dog_bark": false, "sound_glass_break": false, "sound_smoke_alarm": false, "sound_anomaly": false, "second_stream": false, "second_size": "640x360", "second_frame_rate": 5, "second_bitrate": 300, "sound_advance": 90}` | `ssh_button`: maintenance access is on for an hour because the button was pressed three times. `button_pressed`: the button was pressed in the last five minutes. `viewers`: how many clients are playing the stream. `motion`: see `/motion`; `null` while the detector is not running. `night`: whether the picture is in night vision now (`null` without a pipeline). `light_level`: the light sensor in lux (`null` without a reading). With privacy on, `motion`, `night` and `light_level` are `null` |
 | `POST /play` | A WAV file: 16-bit samples, one or two channels, any rate | `{"playing": true, "bytes": <n>}` | Plays it through the speaker. `409` while a sound is playing. `415` if the body is not a WAV file |
 | `POST /play?volume=40` | The same | The same | Plays at this volume (0 to 100) for this one sound |
 | `POST /stop` | | `{"playing": false}` | Stops what is playing |
@@ -135,6 +137,8 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 | `GET /clips` | | `{"clips": [{"name": "1796000000-360-12000", "bytes": 1500000}], "used": 1500000, "space": 200, "record": true}` | The clips on the camera |
 | `GET /clips/<name>` | | The clip, `video/h264` | `404` for a name that is not a clip's |
 | `DELETE /clips/<name>` | | `{"deleted": true}` | |
+| `GET /sound-advance` | | `90` | |
+| `PUT /sound-advance` | `0` to `500` | The number | Milliseconds by which the stream's sound is marked earlier than the video chip marks it. Followed within a second. See [sound against picture](#sound-against-picture) |
 | `GET /second-stream` | | `on` or `off` | |
 | `PUT /second-stream` | `on` or `off` | The word | On: the video chip encodes the picture a second time, small, and the stream server offers it at the path `/sub`. Switching it on or off restarts the stream. See [the second stream](#the-second-stream) |
 | `GET /second-size` | | `640x360` or `1280x720` | |
@@ -279,6 +283,7 @@ Files in `/data/bench/settings`, owned by the control service's account. They ou
 | `light`, `light-colour` | 1 or 0; a colour as one number (red x 65536 + green x 256 + blue) | 0; white | `/light`, `/light-colour` |
 | `record` | 1 or 0 | 0 | `/record` |
 | `record-space` | 20 to 400 (MB) | 200 | `/record-space` |
+| `sound-advance` | 0 to 500 (ms) | 90 | `/sound-advance` |
 | `second-stream` | 1 or 0 | 0 | `/second-stream` |
 | `second-size` | 360 or 720 (lines) | 360 | `/second-size` |
 | `second-frame-rate` | 1 to 15 | 5 | `/second-frame-rate` |
@@ -329,6 +334,13 @@ With `record` on, `rtspserve` writes the stream's frames to a file in `/data/ben
 A clip that is being written when the stream restarts is lost.
 
 A client that polls every two seconds sees every movement, because of the ten-second hold. `count` is there for clients that ask less often.
+
+## Sound against picture
+
+Two things were found by measuring (the infrared filter's click, which the microphone hears, against the frame in which the picture's brightness jumps; `tools/rtsp_check.py --times` records when each frame and each sound packet was taken):
+
+- The video chip marks sound about a tenth of a second late against the picture: the click was 129 to 144 ms after the picture's change. The stream server moves the sound's time stamps earlier by `sound-advance` milliseconds (90 by default); with that the click is 28 to 44 ms after the change, about what the filter needs to travel.
+- A frame arrives about 0.3 s after the sound of the same moment, because the encoder takes that long. A player that goes by the time stamps does not mind; one that plays what arrives would. The stream server holds each sound packet until a frame of its moment has been sent (600 ms at the longest), so the two arrive together. The picture is not delayed.
 
 ## The second stream
 

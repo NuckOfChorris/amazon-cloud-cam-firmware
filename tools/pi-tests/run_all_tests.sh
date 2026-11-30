@@ -4,7 +4,7 @@
 # /tmp/test-*.out. (A script, because a "pkill -f" typed into an ssh command
 # line also finds that command line.)
 #
-#   run_all_tests.sh [update|slotctl|ledd|mdns|claim|wifi|settings|clips|watchd|second|speakd ...]   (none: all)
+#   run_all_tests.sh [update|slotctl|ledd|mdns|claim|wifi|settings|clips|watchd|second|sound|speakd ...]   (none: all)
 cd ~/cloud-cam/native || exit 1
 G="gcc -O2 -g -Wall -Wextra -fsanitize=undefined -fno-sanitize-recover=undefined -fstack-protector-all -D_FORTIFY_SOURCE=3"
 {
@@ -29,7 +29,7 @@ verdict() {
 	grep '^FAIL' /tmp/test-$1.out | cut -c1-400
 }
 cd ~/cloud-cam/rtsptest || exit 1
-WANT=${*:-update slotctl ledd mdns claim wifi settings clips watchd second speakd}
+WANT=${*:-update slotctl ledd mdns claim wifi settings clips watchd second sound speakd}
 for t in $WANT; do
 	stop_all 2> /dev/null
 	case $t in
@@ -43,6 +43,7 @@ for t in $WANT; do
 	clips)   timeout 300 python3 pi_clips_test.py > /tmp/test-clips.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-clips.out; verdict clips ;;
 	watchd)  timeout 600 python3 pi_watchd_test.py > /tmp/test-watchd.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-watchd.out; verdict watchd ;;
 	second)  timeout 300 python3 pi_second_test.py > /tmp/test-second.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-second.out; verdict second ;;
+	sound)   timeout 300 python3 pi_sound_test.py > /tmp/test-sound.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-sound.out; verdict sound ;;
 	speakd)  timeout 200 bash pi_speakd_test.sh > /tmp/test-speakd.out 2>&1 < /dev/null; echo "speakd: output of $(wc -l < /tmp/test-speakd.out) lines in /tmp/test-speakd.out (read it)" ;;
 	esac
 done

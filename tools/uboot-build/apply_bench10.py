@@ -4,9 +4,10 @@ stays armed across the jump to Linux.
 
     python3 apply_bench10.py <dir holding bootable/>
 
-NOT INSTALLED ANYWHERE as this is written (30 Nov 2026): built, signed and
-run from RAM only. Writing a build to uboot_a or uboot_b needs the owner's
-word, each time.
+INSTALLED on the test unit on 30 Nov 2026, in uboot_b and then uboot_a, with
+the owner's word ("Please write the bootloaders"), after it had been run
+from RAM. Writing a build to uboot_a or uboot_b needs the owner's word, each
+time.
 
 Why. Amazon's bootloader switches the watchdog off just before it jumps to
 the kernel ("If we don't it will be triggered when the kernel enables the
@@ -58,9 +59,10 @@ later, the camera stayed up (the hand-over itself); (b) the build started
 from RAM by the ninth build: Linux started and stayed up past the minute;
 (c) the same with a test image without watchdogd (tools/make_bootimg.py
 --no-watchdogd, started with bootm from RAM): the camera was reset 60 s
-after the jump and came back through the installed ninth build. Still to
-be shown, and only possible once it is in a bootloader slot: a trial that
-counts down because of such resets.
+after the jump and came back through the installed ninth build. Test (c)
+was repeated with the build installed in uboot_b: the same. Not shown: a
+trial that counts down through such resets (it needs an image that hangs
+in a slot).
 """
 import sys
 

@@ -168,6 +168,10 @@ images lack it.) Everything of "bench2", and:
                      /second-stream, /second-size, /second-frame-rate,
                      /second-bitrate; watchd no longer asks the control
                      service in its first minute; api 11 (bench27)
+                     Sound against picture: rtspserve marks the sound
+                     earlier by the setting "sound-advance" (90 ms) and
+                     holds a sound packet until a frame of its moment has
+                     gone out; speakd /sound-advance; api 12 (bench28)
   init.mt7628.rc     services "benchssh" (SSH on port 22, IPv4, key login
                      only) and "benchwifi" (driver, wpa_supplicant, DHCP;
                      does nothing until the owner has stored a network);
@@ -228,7 +232,7 @@ if "--wifi" in argv:
     del argv[i:i + 2]
     stream_dir = wifi_dir
 src_path, out_path = argv[:2]
-NAME = (b"bench27x" if trial_fail else b"bench27w" if no_watchdogd else b"bench27") if wifi_dir else b"bench2" if stream_dir else b"bench1"
+NAME = (b"bench28x" if trial_fail else b"bench28w" if no_watchdogd else b"bench28") if wifi_dir else b"bench2" if stream_dir else b"bench1"
 
 d = open(src_path, "rb").read()
 if d[:8] != b"ANDROID!":

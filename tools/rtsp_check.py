@@ -5,7 +5,7 @@ stream, save it as plain H.264.
     python rtsp_check.py <host> [--port 8554] [--user cam] [--password-file f]
                          [--seconds 10] [--out file.h264] [--negative]
                          [--audio-out file.opus] [--no-audio] [--talk file.wav]
-                         [--path sub]
+                         [--path sub] [--times file.json]
 
 The password comes from --password-file (first line) or the environment
 variable RTSP_PASSWORD; it is never printed. With --negative it also checks
@@ -43,6 +43,9 @@ def opt(name, default):
 
 port = int(opt("--port", "8554"))
 user = opt("--user", "cam")
+# --times file.json: for every frame and every sound packet, its time on the camera's clock
+# (from its RTP time stamp and the server's sender reports), for measuring sound against picture
+times_out = opt("--times", None)
 # --path sub: the second, small picture (rtsp://<camera>:8554/sub)
 path = opt("--path", "").strip("/")
 if path:
@@ -257,6 +260,7 @@ a_packets = []
 a_last_seq = a_first_ts = a_last_ts = None
 a_steps = {}
 reports = {}                    # channel -> (ntp seconds, rtp time stamp)
+v_stamps, a_stamps = [], []     # --times: the RTP time stamp of every frame and of every sound packet
 keepalive_at = t0 + 4
 r.s.settimeout(5)
 talk_sent = 0
@@ -289,6 +293,7 @@ while time.time() - t0 < seconds:
                 step = (ats - a_last_ts) & 0xFFFFFFFF
                 a_steps[step] = a_steps.get(step, 0) + 1
             a_last_seq, a_last_ts = aseq, ats
+            a_stamps.append(ats)
             if a_first_ts is None:
                 a_first_ts = ats
             continue
@@ -323,6 +328,7 @@ while time.time() - t0 < seconds:
             h264 += b"\0\0\0\1" + nal
         if p[1] & 0x80:
             frames += 1
+            v_stamps.append(ts)
     if time.time() > keepalive_at:      # a request in the middle of the stream
         keepalive_at += 1e9
         all_ok &= expect("GET_PARAMETER while playing", r.request("GET_PARAMETER", URL, [f"Session: {session}"], pw=password)[0], 200)
@@ -365,7 +371,16 @@ if has_audio:
     if 2 in reports and 4 in reports and last_ts is not None and a_last_ts is not None:
         v_time = reports[2][0] + (((last_ts - reports[2][1] + 2 ** 31) & 0xFFFFFFFF) - 2 ** 31) / 90000
         a_time = reports[4][0] + (((a_last_ts - reports[4][1] + 2 ** 31) & 0xFFFFFFFF) - 2 ** 31) / 48000
-        print(f"  last picture and last sound packet are {abs(v_time - a_time) * 1000:.0f} ms apart on the camera's clock")
+        if times_out:
+            import json
+
+            def on_clock(report, stamp, rate):
+                return report[0] + (((stamp - report[1] + 2 ** 31) & 0xFFFFFFFF) - 2 ** 31) / rate
+            json.dump({"video": [on_clock(reports[2], x, 90000) for x in v_stamps],
+                       "audio": [on_clock(reports[4], x, 48000) for x in a_stamps]}, open(times_out, "w"))
+            print(f"  saved {times_out}: when each frame and each sound packet was taken, by the camera's clock")
+        print(f"  last picture and last sound packet are {abs(v_time - a_time) * 1000:.0f} ms apart on the camera's clock"
+              f" (the {'sound' if a_time > v_time else 'picture'} is the newer)")
         all_ok &= expect("sound and picture within 0.3 s of each other", abs(v_time - a_time) < 0.3, True)
 all_ok &= expect("frames received", frames > seconds * 5, True)
 all_ok &= expect("at least one key frame", keys > 0, True)
