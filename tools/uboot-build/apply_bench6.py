@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# (derived from U-Boot, which is GPL-2.0-or-later; the MIT licence of the rest of the project does not apply here)
 """Sixth bench change set, on top of apply_bench5.py. Hardening from the third
 review pass of 27 Nov 2026; none of it changes how the build behaves when it
 is simply run from RAM.

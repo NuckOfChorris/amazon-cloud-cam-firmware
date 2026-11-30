@@ -1,4 +1,6 @@
 /*
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ *
  * Signed image description for the bench U-Boot. Copies the structure of
  * Amazon's own backup U-Boot image as read from the NOR chip
  * (docs/reports/2026-11-26-nor-read.md): same node names, same property

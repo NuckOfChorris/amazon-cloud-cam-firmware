@@ -2,6 +2,8 @@
 
 Unless a file or the table below says otherwise, the contents of this repository are Copyright (c) 2026 NuckOfChorris and licensed under the MIT licence in [LICENSE](LICENSE).
 
+A few files are derived from U-Boot and carry U-Boot's licence, the GNU General Public License version 2 or any later version. Each of them says so in its first lines (`SPDX-License-Identifier: GPL-2.0-or-later`), and the licence's text is in [LICENSES/GPL-2.0-or-later.txt](LICENSES/GPL-2.0-or-later.txt).
+
 | Files | Origin | Licence |
 |---|---|---|
 | `tools/uboot-build/0001-bench-build.patch`, `tools/uboot-build/apply_bench*.py`, `tools/uboot-build/bench.its` | Our changes to the U-Boot source that Amazon published for this camera. The patch contains lines of that source as context, and the scripts contain the lines they match on and the C code they insert | **GPL-2.0-or-later**, as U-Boot itself (see `tools/uboot-build/LICENCE.md`). Not MIT |

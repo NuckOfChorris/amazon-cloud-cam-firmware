@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# (derived from U-Boot, which is GPL-2.0-or-later; the MIT licence of the rest of the project does not apply here)
 """Tenth bench change set, on top of apply_bench9.py: the hardware watchdog
 stays armed across the jump to Linux.
 

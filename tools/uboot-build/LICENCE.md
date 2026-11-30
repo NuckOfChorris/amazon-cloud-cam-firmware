@@ -10,6 +10,6 @@ U-Boot is licensed under the GNU General Public License, version 2 or (at your o
 
     SPDX-License-Identifier: GPL-2.0-or-later
 
-The text of the licence is in U-Boot's own source tree (`Licenses/gpl-2.0.txt`) and at <https://www.gnu.org/licenses/old-licenses/gpl-2.0.html>.
+The text of the licence is in this repository, [LICENSES/GPL-2.0-or-later.txt](../../LICENSES/GPL-2.0-or-later.txt) (it is also in U-Boot's own source tree as `Licenses/gpl-2.0.txt`).
 
 The source tree itself is not in this repository. Get it from Amazon's source code notices for the device; `README.md` here says which members of the archive are needed and how the build was done.

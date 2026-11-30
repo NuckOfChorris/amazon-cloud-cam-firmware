@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# (derived from U-Boot, which is GPL-2.0-or-later; the MIT licence of the rest of the project does not apply here)
 """Ninth bench change set, on top of apply_bench8.py: the camera can fall back
 to its other Linux image by itself, so that a new image can be tried without
 a cable.

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# (derived from U-Boot, which is GPL-2.0-or-later; the MIT licence of the rest of the project does not apply here)
 """Third bench change set, on top of apply_bench.py and -fno-store-merging.
 
     python3 apply_bench3.py <dir holding bootable/>

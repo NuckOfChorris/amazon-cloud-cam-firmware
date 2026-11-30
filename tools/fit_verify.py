@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# (derived from U-Boot, which is GPL-2.0-or-later; the MIT licence of the rest of the project does not apply here)
 """Check a signed U-Boot FIT image the way the camera's first-stage loader does.
 
     python fit_verify.py <fit image> <key device tree> [config name]

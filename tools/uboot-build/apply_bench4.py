@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# (derived from U-Boot, which is GPL-2.0-or-later; the MIT licence of the rest of the project does not apply here)
 """Fourth bench change set, on top of apply_bench3.py. From the independent
 review of 27 Nov 2026 (docs/reports/2026-11-27-bench4-review.md).
 

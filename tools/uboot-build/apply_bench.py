@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# (derived from U-Boot, which is GPL-2.0-or-later; the MIT licence of the rest of the project does not apply here)
 """Apply the bench-build changes to Amazon's U-Boot tree (run on the build
 machine, from the directory that holds bootable/). Each edit must match
 exactly once or the script stops."""

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
+# (derived from U-Boot, which is GPL-2.0-or-later; the MIT licence of the rest of the project does not apply here)
 """Seventh bench change set, on top of apply_bench6.py: the build that is
 meant to live on the eMMC (uboot_a) and, later, on the NOR chip.
 
