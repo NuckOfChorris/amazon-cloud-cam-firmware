@@ -1,4 +1,4 @@
-# Local firmware for the Amazon Cloud Cam
+# Amazon Cloud Cam: local firmware
 
 Amazon shut down the Cloud Cam service on 2 December 2022. Since then the camera (model PB04JL) has done nothing useful: it has no local stream, no local set-up, and its boot chain accepts only software signed by Amazon.
 
