@@ -435,7 +435,7 @@ From the export table of `libgc6500util.so` and from use. Our programs call thes
 
 | Radio | State under our firmware |
 |---|---|
-| Wi-Fi (in the MT7688; Amazon's driver `mt_wifi.ko`, built for this exact kernel) | Prepared but off and **not proven**. The test unit's antenna connector is damaged. One attempt found the network and was refused by the router before the key exchange |
+| Wi-Fi (in the MT7688; Amazon's driver `mt_wifi.ko`, built for this exact kernel) | Works from release 1.1 on (1 December 2026). The driver takes its hardware address from a copy of the identity store that is empty on our firmware, and then sends from an address of zeros, which no access point answers; the start-up script gives it the unit's own address through its settings file. The driver is a client-only build: it cannot be an access point |
 | Bluetooth LE (Cypress chip on UART1) | Not driven. Amazon used it only for first-time set-up |
 
 ## What Linux sees

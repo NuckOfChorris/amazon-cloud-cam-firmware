@@ -176,6 +176,19 @@ images lack it.) Everything of "bench2", and:
                      says it as "version" in /info; mdnsd sends its packets
                      from the routed address; SSH is off unless the setting
                      "ssh" says 1; api 13 (1.0, whose image is "bench100")
+                     Wi-Fi: the driver is given this unit's own hardware
+                     address through a copy of its settings file in RAM (it
+                     sent from zeros); wpa_supplicant is told to scan while
+                     it does nothing; each interface answers ARP only for
+                     its own address (1.1)
+                     Wi-Fi beside a cable that is or was plugged in: what
+                     comes from the Wi-Fi address leaves by Wi-Fi (a rule
+                     and a routing table of its own), and mdnsd answers on
+                     every interface in the asker's network (1.2)
+                     watchd: an address on a Wi-Fi interface counts as
+                     "on a network" only while the interface is joined
+                     (the DHCP client keeps the address when the access
+                     point is gone) (1.3)
   init.mt7628.rc     services "benchssh" (SSH on port 22, IPv4, key login
                      only) and "benchwifi" (driver, wpa_supplicant, DHCP;
                      does nothing until the owner has stored a network);
@@ -242,7 +255,7 @@ src_path, out_path = argv[:2]
 # must start with "bench" (the bootloader starts no other) and the number in
 # it must count upwards (the updater refuses a lower one unless the button
 # was pressed): 1.0 is "bench100", 1.12 is "bench112", 2.0 is "bench200".
-VERSION = (1, 0)
+VERSION = (1, 3)
 assert VERSION[0] >= 1 and 0 <= VERSION[1] < 100
 SUFFIX = b"x" if trial_fail else b"w" if no_watchdogd else b""      # test images, never installed for good
 RELEASE = b"%d.%d" % VERSION + SUFFIX

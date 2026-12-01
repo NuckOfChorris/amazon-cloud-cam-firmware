@@ -1,6 +1,6 @@
 # Network interfaces of the firmware
 
-This page describes what a converted camera offers on the network, as implemented in firmware release 1.0 (control service API level 13):
+This page describes what a converted camera offers on the network, as implemented in firmware release 1.3 (control service API level 13):
 
 - the **control service**, a small HTTP service on TCP port 8555 (`native/speakd.c`);
 - the **announcement** by multicast DNS (`native/mdnsd.c`);
@@ -382,7 +382,7 @@ Amazon's sound detector is on the camera's system partition (the GStreamer eleme
 - The setting `watchdog` switches the restarting off.
 - Every log in RAM that passes 256 kB is cut back to its newest 128 kB, once a minute, whatever the setting says.
 - `benchguard`, a shell script that needs none of our programs: seven minutes after the start, a slot that is still on trial means a restart. So an update in which our programs do not run at all still comes back by itself.
-- **Not tested on a network:** Wi-Fi was never on the air on the test unit. All of this is tested with stand-ins (`tools/pi-tests/pi_watchd_test.py`).
+- **Tested** with stand-ins (`tools/pi-tests/pi_watchd_test.py`) and, since release 1.3, on a network: with the Wi-Fi link cut on purpose the camera started Wi-Fi again after 300 s and was back on the network at 354 s. An address on a Wi-Fi interface counts as "on a network" only while the interface is joined; before 1.3 a lost access point went unnoticed, because the address stays.
 
 ## Maintenance access
 
@@ -441,7 +441,7 @@ remove
 - WPA2 with a pre-shared key only.
 - On the camera the files are in `/data/bench/wifi`, a directory of root's: `networks` (the helper's own list), `wpa.conf` (made from it, read by `wpa_supplicant` through its group), and `sockets` (the one place that belongs to the Wi-Fi user).
 
-**State of testing:** all of the above was tested with stand-ins for the radio (62 checks). The test camera's antenna is not connected, so no network has been joined. See [writeup.md](writeup.md#what-is-not-done-not-tested-or-known-to-be-weak).
+**State of testing:** tested with stand-ins for the radio (62 checks) and, since 1 December 2026, on the air: the test camera joined a WPA2 network stored from Home Assistant and has run on Wi-Fi alone since. One network and one router so far. See [writeup.md](writeup.md#what-is-not-done-not-tested-or-known-to-be-weak).
 
 ## Announcement by multicast DNS
 

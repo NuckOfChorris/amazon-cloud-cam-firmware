@@ -441,11 +441,11 @@ Claiming with the physical button was not tested on the first camera. Only injec
 
 ### B15. Put it on the network
 
-Until Wi-Fi is proven, the camera's only network is Ethernet through the test pads and the transformer. Plug that cable into the home network instead of the PC. The camera keeps its fixed link-local address and also asks for one by DHCP under its own name, `cloudcam-<last six>`.
+During the conversion the camera's network is Ethernet through the test pads and the transformer. Plug that cable into the home network instead of the PC. The camera keeps its fixed link-local address and also asks for one by DHCP under its own name, `cloudcam-<last six>`.
 
 Find it with `python tools/mdns_find.py`. It serves clients on its own subnet only.
 
-**GAP:** Wi-Fi is not proven. The image has the scripts, and `tools/wifi_setup.py` stores a network on the camera over SSH (it stores the derived key, not the password). On the first camera the antenna was not connected and no join ever succeeded. Do a first join with the cable and the console still attached.
+**Wi-Fi** works from release 1.1 on (first joined on the first camera on 1 December 2026). Store the network from Home Assistant (below) while the cable is still attached, and do the first join with the cable and the console still attached. **GAP:** a camera that knows no network cannot be given one without a cable: Amazon's Wi-Fi driver cannot be an access point.
 
 ### B16. Later firmware
 
@@ -501,7 +501,7 @@ A new **bootloader** still needs the cable and the prompt.
 7. A camera whose slot a holds a firmware version other than Fire OS 5.6.3.0.
 8. The exact commands for the failing-trial test, and a shorter write order for the eMMC than the one replayed from the first camera.
 9. A slot record that differs from the first camera's.
-10. Wi-Fi: never joined a network.
+10. Wi-Fi: proven on one camera and one network. No set-up without a cable for a camera that knows no network.
 11. Reassembly, and how the camera behaves when closed.
 
 Also not tested on any camera, and so not promised here: the eighth build written on the jig as the first content of a fresh chip (B4), a console capture of the eighth build starting from the NOR (B6), the physical button for claiming (B14), and a power supply other than a PC's USB port.

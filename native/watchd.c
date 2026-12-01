@@ -191,7 +191,33 @@ static void run(const char *command)
 		waitpid(pid, NULL, 0);
 }
 
-/* Has any interface an IPv4 address that is not loopback or link-local? */
+/* Is this a Wi-Fi interface that is not joined to a network just now? The
+ * address proves nothing there: the DHCP client is told to ignore the link
+ * and keeps the address when the access point is gone. The kernel's own
+ * word for "joined, keys agreed" is the operating state "up"; without it
+ * the state is "dormant" or "down". (Seen 1 Dec 2026, the first day Wi-Fi
+ * ran: disconnected, with the address of an hour before still in place.) */
+static int wifi_not_joined(const char *name)
+{
+	char path[96], state[16] = "";
+	struct stat st;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/sys/class/net/%.20s/wireless", name);
+	if (stat(path, &st) < 0)
+		return 0;	/* not Wi-Fi */
+	snprintf(path, sizeof(path), "/sys/class/net/%.20s/operstate", name);
+	f = fopen(path, "r");
+	if (!f)
+		return 0;	/* cannot tell: the address counts, as before */
+	if (!fgets(state, sizeof(state), f))
+		state[0] = 0;
+	fclose(f);
+	return strncmp(state, "up", 2) != 0;
+}
+
+/* Has any interface an IPv4 address that is not loopback or link-local, on
+ * a link that is there? */
 static int on_a_network(void)
 {
 	struct ifaddrs *list, *i;
@@ -206,8 +232,11 @@ static int on_a_network(void)
 
 		if (!a || a->sin_family != AF_INET || !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK))
 			continue;
-		if ((ntohl(a->sin_addr.s_addr) >> 16) != 0xa9fe)
-			yes = 1;
+		if ((ntohl(a->sin_addr.s_addr) >> 16) == 0xa9fe)
+			continue;
+		if (i->ifa_name && wifi_not_joined(i->ifa_name))
+			continue;
+		yes = 1;
 	}
 	freeifaddrs(list);
 	return yes;

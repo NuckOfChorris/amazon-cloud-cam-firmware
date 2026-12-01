@@ -62,14 +62,14 @@ Related pages:
 |---|---|
 | Control of the boot chain | Done. Our RSA key replaces Amazon's in the camera's 1 MB NOR flash chip. That needed the chip off the board once |
 | Bootloader | Our build of Amazon's published U-Boot source, tenth build, in both eMMC bootloader slots. The eighth build is the recovery copy in the NOR |
-| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.0 |
+| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.3 |
 | Video | 1920x1080 H.264 at up to 30 frames/s, encoded by the camera's video chip, served as RTSP with a login |
 | Sound | Microphone as an Opus track. Speaker for announcements. Two-way talk with the video chip's echo canceller |
 | Night vision | Automatic, or forced day or night. Infrared brightness can be fixed |
 | Management | A small HTTP control service, multicast DNS discovery, a per-unit name, a status light, reset by the button, "claiming" from Home Assistant |
 | Updates | Signed images over the network into the slot that is not running, on trial, with fallback by itself. From Home Assistant: upload the file, press Install |
 | Motion | Amazon's own detector, fed by the video chip's per-frame analysis; reported to Home Assistant. Proven with replayed data, and seen working with a person walking past |
-| Network | **Ethernet only so far**, through the board's test pads and a transformer. Wi-Fi networks can be stored and changed from Home Assistant without a cable; the radio itself is not proven (the test unit's antenna is not connected) |
+| Network | **Wi-Fi** (2.4 GHz, WPA2): networks are stored and changed from Home Assistant, and the test unit has run on Wi-Fi alone since 1 December 2026. Ethernet through the board's test pads and a transformer is for the conversion |
 | Home Assistant | Own integration, tested on a throw-away instance |
 
 The method that gave control, in one paragraph: take the NOR chip off the board, read it, overwrite the public key that the first-stage loader checks with our own, put a bootloader of ours (built from Amazon's published source and signed with our key) into the chip's backup area, write the chip, and refit it. Every software route was tried first and each one ended at a second lock.
@@ -890,7 +890,32 @@ How it travels: the integration turns the password into the WPA2 key (PBKDF2, ex
 - A sealed request could be sent again by somebody who had recorded it. Requests now carry the list's sequence number.
 - The helper told a client that came in over Wi-Fi "stored" only after it had taken the link down. It now answers first.
 
-**What is proven and what is not.** The helper, the control service's side and the Home Assistant dialogs were tested with stand-ins for the radio (62 checks on the helper, the first version of which found a real bug of its own: a request with a word too many was accepted). On the camera the helper runs and reports "off, no networks". **No network has ever been joined**: the test unit's antenna connector is damaged, and the radio is deliberately not started without an antenna. The first join, DHCP, the stream over Wi-Fi and a change of network all remain to be seen.
+**What is proven and what is not.** The helper, the control service's side and the Home Assistant dialogs were tested with stand-ins for the radio (62 checks on the helper, the first version of which found a real bug of its own: a request with a word too many was accepted). Until 1 December 2026 no network had been joined: the test unit's antenna connector was damaged, and the radio was deliberately not started without an antenna.
+
+### On the air (1 December 2026, releases 1.1 to 1.3)
+
+With the antenna repaired, the owner stored his network from Home Assistant, and the camera did not join. Four faults came out, one after the other:
+
+| Fault | What it looked like | Cure |
+|---|---|---|
+| **The driver sent from the hardware address 00:00:00:00:00:00.** It takes its address from the kernel's copy of the identity store, and on our firmware that copy is empty (the kernel reads the store before the eMMC is there) | The scan heard the network at a strong level; every join ended after three seconds as `ASSOC-REJECT status_code=1`. An earlier attempt had ended the same way and was put down to the antenna | The driver accepts a line `MacAddress=` in its settings file. The start-up script lays a copy of Amazon's settings directory, in RAM, over the original, with the unit's own address added (`native/wifi-init.sh`). Nothing on the eMMC changes |
+| **Amazon's `wpa_supplicant` does not look again** when its first look finds nothing | It sat `DISCONNECTED` for minutes beside its access point. `reconnect` is answered with OK and does nothing | The script sends `scan` every 20 s while the state is `DISCONNECTED` or `INACTIVE` |
+| **The cable's port keeps its address and route when the cable is pulled.** It is the processor's side of a built-in switch and never loses its link | The cable was unplugged and the camera, still on Wi-Fi, answered nobody: every answer left by the dead port | A routing table of its own for whatever comes from the Wi-Fi address; the name service answers on every interface (release 1.2) |
+| **The watchdog took "has an address" for "on a network"**, and the DHCP client keeps the address when the access point is gone | A lost access point would never have been noticed | An address on a Wi-Fi interface counts only while the interface is joined (release 1.3) |
+
+Then, with no cable:
+
+| Test | Result |
+|---|---|
+| The stream for nine minutes | 15,163 frames with sound, no packet missing |
+| The Wi-Fi link cut on purpose | The watchdog started Wi-Fi again at 300 s; back on the network at 354 s |
+| An update made to fail, sent over Wi-Fi and left alone | Three trial starts, then the bootloader went back to the old image; the camera answered again after 18 min 24 s |
+| Real updates over Wi-Fi | 10.8 MB taken in 2 to 3 s; confirmed about two minutes later |
+| A power cycle | Joined by itself; found by name within 90 s |
+
+One camera, one router, a few hours: that is all this proves.
+
+**What the driver cannot do: be an access point.** It reports the mode as supported, but `wpa_supplicant` fails with "Failed to set beacon parameters", and the module has no such operation in it: it is a client-only build. So a camera that knows no network cannot be reached without a cable. See "Not done".
 
 ## Motion
 
@@ -1022,7 +1047,8 @@ These are the rules the project ran on. Each one has a reason that was learned t
 
 ### Not done
 
-- **Wi-Fi on the air.** Everything up to the radio exists and is tested with stand-ins: the driver start-up, `wpa_supplicant`, DHCP, the list of up to four networks, storing and removing them from Home Assistant. The test unit's antenna connector is damaged and the antenna was not connected. One early attempt found the network; the router refused the association before the key exchange. **No network has ever been joined.** Until one is, the camera needs Ethernet through its test pads.
+- **A first network without a cable.** Amazon's Wi-Fi driver cannot be an access point (see "On the air"), so there is no set-up hotspot. A camera gets its first network over the cable during the conversion, and a new one from Home Assistant while the old one still works. A camera handed to somebody else cannot be put on their network yet. Being worked on.
+- **Wi-Fi beyond one network.** One camera, one router, a few hours on Wi-Fi alone.
 - **A way in over a phone's hotspot.** A hotspot can be stored as a second network, and the camera will join it when the main network is gone. But there is no page on the camera for a phone to give it a new network with; today that still needs Home Assistant to reach the camera. A small set-up page, opened for a few minutes by the button, is the planned answer. An access point of the camera's own is unlikely (the driver seems to lack it; a 15-second test exists and was not run).
 - **Digital zoom, pan and tilt.** The video chip's controls for them exist and do nothing: the dewarp object in Amazon's configuration of the chip has its pan-tilt-zoom mode off. See [later additions](#later-additions).
 - **Bluetooth.** Not driven. It is a separate Cypress BLE microcontroller with Amazon's set-up program, on a serial line shared with the video chip, not a radio that Linux drives.

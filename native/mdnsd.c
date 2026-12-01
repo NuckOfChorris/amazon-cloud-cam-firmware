@@ -292,6 +292,37 @@ static void send_on(const struct lif *l, const unsigned char *b, int n, const st
 	sendto(sock, b, n, 0, (const struct sockaddr *)to, sizeof(*to));
 }
 
+/* To one host, from this interface's own address. The kernel picks the way
+ * out by the destination alone, and with a cable and Wi-Fi in one subnet that
+ * is the cable even when it is unplugged; saying where the packet comes from
+ * is what makes it leave by the interface it belongs to. */
+static void send_from(const struct lif *l, const unsigned char *b, int n, const struct sockaddr_in *to)
+{
+	char control[CMSG_SPACE(sizeof(struct in_pktinfo))];
+	struct iovec iov = { (void *)b, (size_t)n };
+	struct msghdr m;
+	struct cmsghdr *c;
+	struct in_pktinfo info;
+
+	memset(&m, 0, sizeof(m));
+	memset(control, 0, sizeof(control));
+	memset(&info, 0, sizeof(info));
+	info.ipi_ifindex = l->index;
+	info.ipi_spec_dst.s_addr = l->addr;
+	m.msg_name = (void *)to;
+	m.msg_namelen = sizeof(*to);
+	m.msg_iov = &iov;
+	m.msg_iovlen = 1;
+	m.msg_control = control;
+	m.msg_controllen = sizeof(control);
+	c = CMSG_FIRSTHDR(&m);
+	c->cmsg_level = IPPROTO_IP;
+	c->cmsg_type = IP_PKTINFO;
+	c->cmsg_len = CMSG_LEN(sizeof(info));
+	memcpy(CMSG_DATA(c), &info, sizeof(info));
+	sendmsg(sock, &m, 0);
+}
+
 /* Everything we have, to the group, on every interface in use. */
 static void announce(int dead)
 {
@@ -369,13 +400,21 @@ static int look_at_interfaces(void)
 	return changed;
 }
 
-/* The interface whose network the sender is on, or NULL. */
+/* Is the sender in this interface's network? With the cable and Wi-Fi both
+ * in use that holds for two interfaces at once, and the question cannot say
+ * which of them it came in by: each of them answers, with its own address. */
+static int on_network_of(const struct lif *l, in_addr_t from)
+{
+	return (from & l->mask) == (l->addr & l->mask);
+}
+
+/* An interface whose network the sender is on, or NULL. */
 static const struct lif *interface_of(in_addr_t from)
 {
 	int i;
 
 	for (i = 0; i < nifs; i++)
-		if ((from & ifs[i].mask) == (ifs[i].addr & ifs[i].mask))
+		if (on_network_of(&ifs[i], from))
 			return &ifs[i];
 	return NULL;
 }
@@ -387,7 +426,7 @@ static void answer(const unsigned char *p, int len, const struct sockaddr_in *fr
 	unsigned char b[PKTMAX];
 	char name[NAMEMAX];
 	const struct lif *l = interface_of(from->sin_addr.s_addr);
-	int questions, off = 12, q, answers = 0, extra = 0, n, legacy, qend, broken = 0;
+	int questions, off = 12, q, answers = 0, extra = 0, n, legacy, qend, broken = 0, i;
 	struct sockaddr_in to;
 	long long now;
 
@@ -457,9 +496,6 @@ static void answer(const unsigned char *p, int len, const struct sockaddr_in *fr
 		memcpy(b + 12, p + 12, qend - 12);
 		n = qend;
 	}
-	n = put_records(b, n, answers, extra, l->addr, 0, legacy);
-	if (n < 0)
-		return;
 	if (legacy) {
 		to = *from;
 	} else {
@@ -468,7 +504,19 @@ static void answer(const unsigned char *p, int len, const struct sockaddr_in *fr
 		to.sin_port = htons(MDNS_PORT);
 		to.sin_addr.s_addr = inet_addr(MDNS_GROUP);
 	}
-	send_on(l, b, n, &to);
+	for (i = 0; i < nifs; i++) {
+		int m;
+
+		if (!on_network_of(&ifs[i], from->sin_addr.s_addr))
+			continue;
+		m = put_records(b, n, answers, extra, ifs[i].addr, 0, legacy);
+		if (m < 0)
+			return;
+		if (legacy)
+			send_from(&ifs[i], b, m, &to);
+		else
+			send_on(&ifs[i], b, m, &to);
+	}
 }
 
 /* As much of the text as fits. What is cut short fails the checks below. */

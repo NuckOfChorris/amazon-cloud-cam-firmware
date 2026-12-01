@@ -32,8 +32,8 @@ Everything was done on **one camera**, over twelve days in November 2026.
 
 | | |
 |---|---|
-| Tested on the camera | The boot chain, the stream with sound, the speaker and two-way talk, night vision, the second stream, the control service, discovery, the Home Assistant integration (on a test instance), the two-slot bootloader with fallback, updates over the network including one made to fail on purpose |
-| Tested with stand-ins only | Wi-Fi. The test camera's antenna connector is damaged, so it has never joined a network. Until it has, the camera needs Ethernet through its test pads |
+| Tested on the camera | The boot chain, the stream with sound, the speaker and two-way talk, night vision, the second stream, the control service, discovery, the Home Assistant integration (on a test instance), the two-slot bootloader with fallback, updates over the network including one made to fail on purpose. Since 1 December 2026 also Wi-Fi: joining a network stored from Home Assistant, the stream, updates, recovery after the link was cut, a power cycle, all with no cable (one network, a few hours) |
+| Not possible yet | Giving a camera its first network without a cable. Amazon's Wi-Fi driver cannot be an access point, so a camera that knows no network has no way to be reached. Being worked on |
 | Tested with recorded data only | Sound detection. (Motion was proven that way first and has since been seen working with a person) |
 | Not tried | A second camera |
 

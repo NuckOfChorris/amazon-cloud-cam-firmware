@@ -1,4 +1,10 @@
-"""One-off test: can the camera's Wi-Fi driver run as an access point?
+"""OLD AND NEVER RUN AS IT IS (bench address, paths from before `wifid`).
+The question was answered on 1 Dec 2026 with a script run from the serial
+console: no. The driver advertises AP mode, wpa_supplicant fails with
+"Failed to set beacon parameters". See
+docs/reports/2026-12-01-wifi-first-join.md. Kept for the record.
+
+One-off test: can the camera's Wi-Fi driver run as an access point?
 Runs a shell script on the camera over ssh. Throwaway WPA2 passphrase, made
 here and never printed. Skips the test if a network has been stored already.
 """

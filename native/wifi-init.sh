@@ -14,9 +14,10 @@
 # socket. This script changes no owner and no mode of anything: a file in a
 # directory that another user can write is not something root should chown.
 #
-# NOT YET PROVEN ON A NETWORK (30 Nov 2026): the camera's antenna was not
-# connected. Seen so far: the driver loads, the scan finds the network, the
-# router did not accept the association.
+# First join on 1 Dec 2026, with the antenna on: WPA2, an address by DHCP,
+# the stream for a minute without a packet missing. Until then every try had
+# ended with the access point not answering, which was not the antenna but
+# the driver's hardware address (see "profile" below).
 export ANDROID_ROOT=/system
 export ANDROID_DATA=/data
 D=/data/bench/wifi
@@ -56,6 +57,55 @@ if [ $c -ge 3 ]; then
 	[ $P -gt 3600 ] && P=3600
 	say "$c starts in a row did not get through: the driver is loaded in $P s"
 fi
+
+# The driver's hardware address. It takes it from the kernel's copy of the
+# identity store, and on this firmware that copy is empty (the kernel reads
+# the store before the eMMC is there: the same hole as the light sensor's
+# calibration, see native/gstrun.c). It then sends from 00:00:00:00:00:00,
+# and no access point answers that: seen 1 Dec 2026, every join ended as
+# "ASSOC-REJECT status_code=1" with a strong signal. `ip link set address`
+# is refused by the driver. What it does take is a line "MacAddress=" in its
+# settings file, read each time the interface is brought up. So: a copy of
+# Amazon's settings directory in RAM (in a directory of root's) with that
+# line added, laid over the original. Nothing on the eMMC changes. The
+# address is this unit's own Wi-Fi address, the twelve digits `ident id`
+# gives.
+P=/system/etc/Wireless/RT2860
+profile() {
+	grep -q "^MacAddress=" $P/RT2860.dat 2> /dev/null && return 0	# laid over already
+	ID=$(/bench/ident id)
+	M="${ID:0:2}:${ID:2:2}:${ID:4:2}:${ID:6:2}:${ID:8:2}:${ID:10:2}"
+	if [ ${#ID} != 12 ] || [ ${#M} != 17 ]; then
+		say "this unit's own address could not be read: Wi-Fi would send from an address of zeros"
+		return 1
+	fi
+	mkdir -p /tmp/wifid
+	rm -rf /tmp/wifid/profile
+	mkdir /tmp/wifid/profile && cp $P/* /tmp/wifid/profile/ || return 1
+	{
+		echo
+		echo "MacAddress=$M"
+	} >> /tmp/wifid/profile/RT2860.dat
+	chmod 755 /tmp/wifid/profile
+	chmod 644 /tmp/wifid/profile/*
+	mount -o bind /tmp/wifid/profile $P || return 1
+	grep -q "^MacAddress=" $P/RT2860.dat
+}
+if profile; then
+	# a driver that was up before this (loaded by hand, or an older start)
+	# reads the file when its interface comes up again
+	if [ -d /sys/class/net/wlan0 ] && [ "$(cat /sys/class/net/wlan0/address)" = "00:00:00:00:00:00" ]; then
+		$W terminate > /dev/null 2>&1
+		ip link set wlan0 down
+		ip link set wlan0 up
+	fi
+else
+	say "the driver's settings could not be given this unit's address"
+fi
+# With the cable in as well, two interfaces are in one subnet: each answers
+# only for its own address.
+echo 1 > /proc/sys/net/ipv4/conf/all/arp_ignore
+echo 2 > /proc/sys/net/ipv4/conf/all/arp_announce
 
 if [ ! -d /sys/class/net/wlan0 ]; then
 	if [ $c -lt 9 ]; then
@@ -105,14 +155,61 @@ supplicant() {
 	say "wpa_supplicant started and told to connect (tries: $n)"
 }
 
+# Answers from the Wi-Fi address leave by Wi-Fi. The kernel chooses the way
+# out by the destination alone. A camera that has (or had) a cable has two
+# interfaces in one subnet, and the cable's port keeps its address and its
+# route when the cable is pulled (the port is the processor's own side of a
+# built-in switch: it never loses its link). Seen 1 Dec 2026: the cable was
+# unplugged and the camera, still on Wi-Fi, answered nobody, because every
+# answer went into the dead port. So: one more routing table with Wi-Fi as
+# its only way, and a rule that sends there whatever comes from the Wi-Fi
+# address. Looked at every 5 s, because the address comes and changes with
+# the router's lease.
+routed=
+while ip rule del table 100 2> /dev/null; do :; done
+by_source() {
+	set -- $(ip -4 addr show wlan0 2> /dev/null | grep "inet ")
+	a=${2%/*}
+	[ "$a" = "$routed" ] && return
+	[ -n "$routed" ] && ip rule del from $routed table 100 2> /dev/null
+	routed=
+	[ -n "$a" ] || return
+	if ip route replace default dev wlan0 table 100 && ip rule add from $a table 100; then
+		routed=$a
+		say "what comes from the Wi-Fi address leaves by Wi-Fi"
+	fi
+}
+
 supplicant
 (
-	sleep 60
-	rm -f $D/load-tries
-	# start it again if it ever dies
+	# Amazon's wpa_supplicant does not look again by itself when a first
+	# look found nothing (seen 1 Dec 2026: it sat "DISCONNECTED" for three
+	# minutes beside its own access point until it was told to connect once
+	# more). So it is told again every 20 s for as long as it is doing
+	# nothing; while it is scanning, joining or connected it is left alone.
+	# What gets it going is "scan": it joins from the results by itself.
+	# "reconnect" alone is answered with OK and nothing happens.
+	n=0
 	while true; do
-		sleep 60
-		$W ping 2> /dev/null | grep -q PONG || supplicant
+		sleep 5
+		n=$((n + 5))
+		by_source
+		[ $((n % 20)) = 0 ] || continue
+		[ $n = 60 ] && rm -f $D/load-tries
+		if ! $W ping 2> /dev/null | grep -q PONG; then
+			# start it again if it ever dies
+			supplicant
+			continue
+		fi
+		case "$($W status 2> /dev/null | grep "^wpa_state=")" in
+		wpa_state=DISCONNECTED | wpa_state=INACTIVE)
+			$W reconnect > /dev/null 2>&1
+			$W scan > /dev/null 2>&1
+			;;
+		esac
+		if [ "$(cat /sys/class/net/wlan0/address 2> /dev/null)" = "00:00:00:00:00:00" ] && [ $((n % 300)) = 0 ]; then
+			say "wlan0 has an address of zeros: no access point will answer it"
+		fi
 	done
 ) &
 
