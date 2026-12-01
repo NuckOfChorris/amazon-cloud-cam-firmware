@@ -34,7 +34,7 @@ Everything was done on **one camera**, over twelve days in November 2026.
 |---|---|
 | Tested on the camera | The boot chain, the stream with sound, the speaker and two-way talk, night vision, the second stream, the control service, discovery, the Home Assistant integration (on a test instance), the two-slot bootloader with fallback, updates over the network including one made to fail on purpose |
 | Tested with stand-ins only | Wi-Fi. The test camera's antenna connector is damaged, so it has never joined a network. Until it has, the camera needs Ethernet through its test pads |
-| Tested with recorded data only | Motion and sound detection |
+| Tested with recorded data only | Sound detection. (Motion was proven that way first and has since been seen working with a person) |
 | Not tried | A second camera |
 
 The write-up lists everything that is not done, not tested, or known to be weak.

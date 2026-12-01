@@ -495,6 +495,8 @@ refused("image with bytes added", good + b"\0" * 512, "as long")
 refused("manifest claims another size (signed)", signed(img, size=len(img) - 1), "as long")
 refused("manifest size with a sign in front (signed)", signed(img, size=f"+{len(img)}"), "as long")
 refused("manifest with a wrong SHA-512 (signed)", signed(img, digest="00" * 64), "SHA-512")
+refused("manifest that also says the release's number, with a wrong SHA-512: the extra line is no obstacle, it is read as far as the image (signed)",
+        signed(img, raw_manifest=f"name=benchnew\nsize={len(img)}\nsha512={'00' * 64}\nversion=1.0\n".encode()), "SHA-512")
 refused("manifest without a name (signed)", signed(img, raw_manifest=f"size={len(img)}\nsha512={hashlib.sha512(img).hexdigest()}\n".encode()), "lacks")
 refused("manifest with text after a zero byte (signed)", signed(img, raw_manifest=b"name=benchnew\n\0size=1\n"), "not text")
 refused("manifest of 256 bytes with no line end (signed)", signed(img, raw_manifest=b"n" * 256), "lacks")

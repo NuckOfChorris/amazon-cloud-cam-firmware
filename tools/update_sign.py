@@ -20,6 +20,7 @@ The update file:
     bytes  16..79    Ed25519 signature of the 256 bytes that follow
     bytes  80..335   the manifest, text, padded with zero bytes:
                          name=<the image's name, as in its header>
+                         version=<the release's number, from 1.0 on; last>
                          size=<bytes of the image>
                          sha512=<of the image, hexadecimal>
     bytes 336..      the boot image, exactly as tools/make_bootimg.py wrote it
@@ -40,6 +41,7 @@ without a number counts as older than every numbered one.
 
 Needs the Python package "cryptography".
 """
+import gzip
 import hashlib
 import os
 import struct
@@ -88,6 +90,28 @@ def refuse_unless_startable(img):
             sys.exit("STOP: the image's command line names the NOR chip's partitions")
 
 
+def release_of(img):
+    """The release's number in the image ("1.0": the file bench/release of its ramdisk), or None before 1.0."""
+    ksz, _kaddr, rsz = struct.unpack_from("<3I", img, 8)
+    start = 4096 + (ksz + 4095) // 4096 * 4096
+    blob = gzip.decompress(img[start:start + rsz])
+    p = 0
+    while blob[p:p + 6] == b"070701":
+        fields = [int(blob[p + 6 + 8 * i:p + 14 + 8 * i], 16) for i in range(13)]
+        namesize, filesize = fields[11], fields[6]
+        name = blob[p + 110:p + 110 + namesize - 1]
+        p = (p + 110 + namesize + 3) & ~3
+        if name == b"TRAILER!!!":
+            break
+        if name == b"bench/release":
+            text = blob[p:p + filesize].decode("ascii").strip()
+            if not 1 <= len(text) <= 20 or not all(c.isalnum() or c in ".-" for c in text):
+                sys.exit("STOP: the image's release number is not plain text")
+            return text
+        p = (p + filesize + 3) & ~3
+    return None
+
+
 def main():
     a = sys.argv[1:]
     if len(a) == 2 and a[0] == "keygen":
@@ -113,7 +137,11 @@ def main():
         img = open(a[2], "rb").read()
         refuse_unless_startable(img)
         name = img[48:64].split(b"\0")[0].decode("ascii")
+        release = release_of(img)
         text = f"name={name}\nsize={len(img)}\nsha512={hashlib.sha512(img).hexdigest()}\n".encode("ascii")
+        if release:
+            # for whoever offers the file to its owner; the camera goes by the name
+            text += f"version={release}\n".encode("ascii")
         if len(text) > MANIFEST:
             sys.exit("STOP: the manifest does not fit")
         manifest = text.ljust(MANIFEST, b"\0")
@@ -125,7 +153,7 @@ def main():
         if back != out or hashlib.sha512(back[HEADER:]).hexdigest().encode() not in back[80:HEADER]:
             os.remove(a[3])
             sys.exit("STOP: the update file did not read back as written")
-        print(f"{a[3]}: update \"{name}\", {len(out)} bytes ({len(img)} of image), "
+        print(f"{a[3]}: update \"{name}\"{f', release {release}' if release else ''}, {len(out)} bytes ({len(img)} of image), "
               f"signed with the key whose public half is {public_hex(key)}")
     elif len(a) in (2, 3) and a[0] == "show":
         blob = open(a[1], "rb").read()

@@ -1,6 +1,6 @@
 # Network interfaces of the firmware
 
-This page describes what a converted camera offers on the network, as implemented in the firmware image `bench28` (control service API level 12):
+This page describes what a converted camera offers on the network, as implemented in firmware release 1.0 (control service API level 13):
 
 - the **control service**, a small HTTP service on TCP port 8555 (`native/speakd.c`);
 - the **announcement** by multicast DNS (`native/mdnsd.c`);
@@ -81,6 +81,7 @@ A request without a good login gets `401 Unauthorized` with a `WWW-Authenticate:
 | 9 | `bench25` | `/record`, `/record-space`, `/clips` |
 | 10 | `bench26` | `/ssh`, `/watchdog`; the five `/sound-...` settings, `sound_...` in `/status`, `sounds` in `/motion`; `ssh_button`, `button_pressed` in `/status`; more in `/health` |
 | 12 | `bench28` | `/sound-advance`; `sound_advance` in `/status` |
+| 13 | 1.0 | `version` in `/info`; a `version=` line in an update file's manifest; the SSH server is off unless its setting says on |
 | 11 | `bench27` | The second stream: `/second-stream`, `/second-size`, `/second-frame-rate`, `/second-bitrate`; `second_...` in `/status`; `rtsp_second_path` in `/info` |
 
 The level is defined in one place, `native/api-level.h`, which the control service and the announcement both use.
@@ -93,7 +94,7 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 
 | Request | Body | Answer (status 200 unless noted) | Effect |
 |---|---|---|---|
-| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench28", "rtsp_port": 8554, "rtsp_second_path": "/sub", "api": 12}` | Which unit this is. `rtsp_second_path`: where the stream server offers the second, small stream when it is switched on. `id` is the unit's hardware address as twelve hexadecimal digits |
+| `GET /info` | | `{"id": "<twelve digits>", "name": "cloudcam-<last six>", "model": "PB04JL", "firmware": "bench100", "version": "1.0", "rtsp_port": 8554, "rtsp_second_path": "/sub", "api": 13}` | Which unit this is. `version` is the release number, for people; `firmware` is the name of the image, which is what an update file names and what the updater compares (see [release numbers](#release-numbers)). Firmware from before 1.0 has an empty `version`. `rtsp_second_path`: where the stream server offers the second, small stream when it is switched on. `id` is the unit's hardware address as twelve hexadecimal digits |
 | `GET /status` | | `{"playing": false, "speaker_volume": 60, "mic_volume": 10, "night_vision": "auto", "viewers": 0, "status_light": true, "ir_fixed": false, "ir_level": 50, "motion": false, "motion_sensitivity": 66, "motion_level": 0, "motion_zones": "", "motion_zones_max": 4, "night": false, "light_level": 57, "flip": false, "mirror": false, "bitrate": 3146, "key_frame_distance": 30, "frame_rate": 30, "privacy": false, "light": false, "light_colour": "ffffff", "record": false, "record_space": 200, "ssh": true, "ssh_button": false, "button_pressed": false, "watchdog": true, "sound_baby_cry": false, "sound_dog_bark": false, "sound_glass_break": false, "sound_smoke_alarm": false, "sound_anomaly": false, "second_stream": false, "second_size": "640x360", "second_frame_rate": 5, "second_bitrate": 300, "sound_advance": 90}` | `ssh_button`: maintenance access is on for an hour because the button was pressed three times. `button_pressed`: the button was pressed in the last five minutes. `viewers`: how many clients are playing the stream. `motion`: see `/motion`; `null` while the detector is not running. `night`: whether the picture is in night vision now (`null` without a pipeline). `light_level`: the light sensor in lux (`null` without a reading). With privacy on, `motion`, `night` and `light_level` are `null` |
 | `POST /play` | A WAV file: 16-bit samples, one or two channels, any rate | `{"playing": true, "bytes": <n>}` | Plays it through the speaker. `409` while a sound is playing. `415` if the body is not a WAV file |
 | `POST /play?volume=40` | The same | The same | Plays at this volume (0 to 100) for this one sound |
@@ -289,7 +290,7 @@ Files in `/data/bench/settings`, owned by the control service's account. They ou
 | `second-frame-rate` | 1 to 15 | 5 | `/second-frame-rate` |
 | `second-bitrate` | 100 to 2000 (kbit/s) | 300 | `/second-bitrate` |
 | `sound-baby-cry`, `sound-dog-bark`, `sound-glass-break`, `sound-smoke-alarm`, `sound-anomaly` | 1 or 0 | 0 | `/sound-...` |
-| `ssh` | 1 or 0 | 1 (a constant in `native/ssh-init.sh`: make it 0 for a camera that leaves the bench) | `/ssh` |
+| `ssh` | 1 or 0 | 0 from release 1.0 on (a constant in `native/ssh-init.sh`; it was 1 before) | `/ssh` |
 | `watchdog` | 1 or 0 | 1 | `/watchdog` |
 | `echo-cancel` | 0 switches echo cancelling off at the next restart | On | The file only |
 | `hold-back` | 1 keeps the talker's hold-back on even with echo cancelling | Off | The file only |
@@ -563,7 +564,16 @@ Manifest lines:
 name=<the image's name, as in its header>
 size=<bytes of the image>
 sha512=<of the image, hexadecimal>
+version=<the release number; from 1.0 on>
 ```
+
+The camera goes by `name`. `version` is there for whoever offers the file to its owner: the Home Assistant integration shows it.
+
+### Release numbers
+
+From 1.0 on a release has a number, set in one place: `VERSION` in `tools/make_bootimg.py`. Two things carry it: the file `/bench/release` in the image (the control service says it as `version`) and the manifest's `version` line (`tools/update_sign.py` reads it out of the image).
+
+The image also keeps a name of the old kind, derived from the number: 1.0 is `bench100`, 1.12 is `bench112`, 2.0 is `bench200`. It is not shown to anybody, but two things depend on it. The bootloader starts only an image whose name begins with `bench`. And the updater refuses an image whose number is lower than the running one's unless the camera's button was pressed, so the names have to count upwards; `bench100` follows `bench28`, the last image without a release number.
 
 ### Keys
 

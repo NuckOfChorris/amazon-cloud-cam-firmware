@@ -172,6 +172,10 @@ images lack it.) Everything of "bench2", and:
                      earlier by the setting "sound-advance" (90 ms) and
                      holds a sound packet until a frame of its moment has
                      gone out; speakd /sound-advance; api 12 (bench28)
+                     Release numbers: /bench/release holds "1.0", speakd
+                     says it as "version" in /info; mdnsd sends its packets
+                     from the routed address; SSH is off unless the setting
+                     "ssh" says 1; api 13 (1.0, whose image is "bench100")
   init.mt7628.rc     services "benchssh" (SSH on port 22, IPv4, key login
                      only) and "benchwifi" (driver, wpa_supplicant, DHCP;
                      does nothing until the owner has stored a network);
@@ -232,7 +236,17 @@ if "--wifi" in argv:
     del argv[i:i + 2]
     stream_dir = wifi_dir
 src_path, out_path = argv[:2]
-NAME = (b"bench28x" if trial_fail else b"bench28w" if no_watchdogd else b"bench28") if wifi_dir else b"bench2" if stream_dir else b"bench1"
+# The release's number, as the owner and Home Assistant see it. Releases have
+# numbers from 1.0 on; before that the images were called bench1 to bench28.
+# The image's own name is derived from it and nobody has to think of it: it
+# must start with "bench" (the bootloader starts no other) and the number in
+# it must count upwards (the updater refuses a lower one unless the button
+# was pressed): 1.0 is "bench100", 1.12 is "bench112", 2.0 is "bench200".
+VERSION = (1, 0)
+assert VERSION[0] >= 1 and 0 <= VERSION[1] < 100
+SUFFIX = b"x" if trial_fail else b"w" if no_watchdogd else b""      # test images, never installed for good
+RELEASE = b"%d.%d" % VERSION + SUFFIX
+NAME = (b"bench%d" % (VERSION[0] * 100 + VERSION[1]) + SUFFIX) if wifi_dir else b"bench2" if stream_dir else b"bench1"
 
 d = open(src_path, "rb").read()
 if d[:8] != b"ANDROID!":
@@ -616,6 +630,7 @@ service benchguard /system/bin/sh /bench/guard.sh
 
 # BENCH: our own stream (native/stream-init.sh).""")
         add("bench/version", NAME + b"\n", 0o100644, template_file)
+        add("bench/release", RELEASE + b"\n", 0o100644, template_file)
         add("bench/mdns.sh", open(os.path.join(wifi_dir, "mdns-init.sh"), "rb").read().replace(b"\r\n", b"\n"),
             0o100755, template_file)
         add("bench/dropbearmulti", open(os.path.join(wifi_dir, "dropbearmulti"), "rb").read(), 0o100755, template_file)
@@ -716,7 +731,7 @@ lines = [f"source  {src_path}: kernel {ksz} bytes sha256 {hashlib.sha256(kernel)
          f"output  {out_path}: {len(img)} bytes sha256 {hashlib.sha256(img).hexdigest()}",
          f"kernel in output is byte-identical: {check[page:page + ksz] == kernel}",
          f"ramdisk {rsz} -> {len(new_ramdisk)} bytes, {len(cpio_read(ramdisk))} -> {len(entries)} entries",
-         f"name    {NAME.decode()!r}",
+         f"name    {NAME.decode()!r}" + (f", release {RELEASE.decode()!r}" if wifi_dir else ""),
          f"cmdline {new_cmdline!r}", ""]
 for name, old, new in changes:
     if old is None:

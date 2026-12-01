@@ -80,7 +80,7 @@ os.makedirs(f"{T}/state")
 os.makedirs(f"{T}/motion")
 digest = hashlib.md5(f"cam:cloudcam:{PW}".encode()).hexdigest()
 open(f"{T}/test.conf", "w").write(f"cam:{digest}\n")
-open(f"{T}/unit.info", "w").write("id=a0b1c2d3e4f5\nname=cloudcam-test01\nfirmware=benchtest\n")
+open(f"{T}/unit.info", "w").write("id=a0b1c2d3e4f5\nname=cloudcam-test01\nfirmware=bench100\nversion=1.0\n")
 log = open(f"{T}/speakd.log", "w")
 server = subprocess.Popen(
     [SPEAKD, str(PORT), f"{T}/test.conf", "0", "/bin/true", f"{T}/settings", f"{T}/unit.info", "18554",
@@ -94,6 +94,8 @@ try:
     header = open(os.path.expanduser("~/cloud-cam/native/api-level.h")).read()
     level = int(header.split("#define CONTROL_API ")[1].split()[0])
     check("info says the api level of the header, and it is 8 or more", info.get("api") == level and level >= 8, text)
+    check("info says the release's number beside the image's name (api 13)",
+          info.get("version") == "1.0" and info.get("firmware") == "bench100" and level >= 13, text)
 
     s = status()
     check("status: the new settings at what the camera starts with",

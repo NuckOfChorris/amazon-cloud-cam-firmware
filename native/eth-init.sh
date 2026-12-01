@@ -26,7 +26,7 @@
 # Amazon's script used the bench address alone whenever the bootloader gave
 # one, which it always does on this unit.
 #
-# It also writes /tmp/unit.info (id, name, firmware) for the control service
+# It also writes /tmp/unit.info (id, name, firmware, version) for the control service
 # (GET /info) and for mdnsd, which announces the unit under that name.
 #
 # The log (/tmp/eth.log) names the unit but holds no hardware address.
@@ -42,6 +42,7 @@ if [ -n "$ID" ]; then
 		echo "id=$ID"
 		echo "name=$H"
 		echo "firmware=$(cat /bench/version)"
+		[ -r /bench/release ] && echo "version=$(cat /bench/release)"
 	} > /tmp/unit.info.new
 	chmod 644 /tmp/unit.info.new
 	mv /tmp/unit.info.new /tmp/unit.info

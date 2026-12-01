@@ -14,9 +14,10 @@
 # process of the service, the open sessions with it, and starts the script
 # again, which waits for one of the two.
 #
-# DEFAULT is 1 while the camera is being worked on. For a camera that hangs
-# on a wall it should be 0: the key on the owner's PC is the one file that
-# gives complete control of every camera.
+# DEFAULT was 1 while the first camera was being worked on (up to bench28).
+# From release 1.0 it is 0: the key on the owner's PC is the one file that
+# gives complete control of every camera. A camera that is being worked on
+# has the setting at 1.
 #
 # The host key lives in /data/bench so the camera keeps its identity across
 # restarts. If /data cannot be used (full, damaged, wiped), a key made in RAM
@@ -25,7 +26,7 @@
 #
 # IPv4 only: with a router that hands out global IPv6 addresses, port 22
 # would otherwise be reachable on one.
-DEFAULT=1
+DEFAULT=0
 wanted() {
 	[ -e /tmp/keyd/ssh ] && return 0
 	S=$(cat /data/bench/settings/ssh 2> /dev/null)

@@ -302,6 +302,9 @@ elif cmd == "start":
     given = values(argv[2:])
     if given and isinstance(out, dict) and out.get("type") == "form":
         show_flow(*http("POST", "/api/config/config_entries/flow/" + out["flow_id"], given, t))
+elif cmd == "post":
+    # ha_test.py post <path> '<json>' : POST any path of the instance with its login (for example a repair's fix flow)
+    show(*http("POST", argv[1], json.loads(argv[2]), token()))
 elif cmd == "submit":
     show_flow(*http("POST", "/api/config/config_entries/flow/" + argv[1], values(argv[2:]), token()))
 elif cmd == "reconfigure":

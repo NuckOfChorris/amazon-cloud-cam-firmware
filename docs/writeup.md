@@ -62,13 +62,13 @@ Related pages:
 |---|---|
 | Control of the boot chain | Done. Our RSA key replaces Amazon's in the camera's 1 MB NOR flash chip. That needed the chip off the board once |
 | Bootloader | Our build of Amazon's published U-Boot source, tenth build, in both eMMC bootloader slots. The eighth build is the recovery copy in the NOR |
-| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Image `bench28` |
+| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.0 |
 | Video | 1920x1080 H.264 at up to 30 frames/s, encoded by the camera's video chip, served as RTSP with a login |
 | Sound | Microphone as an Opus track. Speaker for announcements. Two-way talk with the video chip's echo canceller |
 | Night vision | Automatic, or forced day or night. Infrared brightness can be fixed |
 | Management | A small HTTP control service, multicast DNS discovery, a per-unit name, a status light, reset by the button, "claiming" from Home Assistant |
 | Updates | Signed images over the network into the slot that is not running, on trial, with fallback by itself. From Home Assistant: upload the file, press Install |
-| Motion | Amazon's own detector, fed by the video chip's per-frame analysis; reported to Home Assistant. Proven with replayed data, not yet with a person |
+| Motion | Amazon's own detector, fed by the video chip's per-frame analysis; reported to Home Assistant. Proven with replayed data, and seen working with a person walking past |
 | Network | **Ethernet only so far**, through the board's test pads and a transformer. Wi-Fi networks can be stored and changed from Home Assistant without a cable; the radio itself is not proven (the test unit's antenna is not connected) |
 | Home Assistant | Own integration, tested on a throw-away instance |
 
@@ -89,7 +89,7 @@ The method that gave control, in one paragraph: take the NOR chip off the board,
 | Identity store | Amazon's `idme`: a small table in the eMMC with the serial number, hardware addresses, flags and calibration |
 | Fastboot | Android's bootloader protocol. Here it runs over Ethernet, on UDP |
 | Recovery | In our bootloader: the state where it starts nothing, sits in fastboot and gives a prompt on the console |
-| `bench1` ... `bench28` | Build numbers of our Linux image. Nothing more. There is no `bench8` |
+| `bench1` ... `bench28` | Build numbers of our Linux image. Nothing more. There is no `bench8`. After `bench28` releases have numbers, starting at 1.0; the image of 1.0 is still named `bench100` inside, because the bootloader and the updater go by that name (see [control-api.md](control-api.md#release-numbers)) |
 | "bench U-Boot", builds 1 to 10 | Build numbers of our bootloader. The eighth shows the prompt `bench8 # `, the ninth `boot9 # `, the tenth `boot10 # ` |
 | Storage switch | A switch in our bootloader. Storage is read-only until `storagewrite on` is typed |
 
@@ -920,7 +920,7 @@ So `gstrun` reads the records, not the event. It holds motion for ten seconds af
 
 ### State
 
-Proven end to end with replayed data on the installed image: the control service's `/motion` turned on with a level of 208 to 247, and the Motion sensor in Home Assistant followed within two seconds and cleared again. **Not yet seen: a person walking past.** The detector is Amazon's, with Amazon's thresholds, running on the data it was built for, so there is reason to expect it to behave; the sensitivity (0 to 100, default 66, "medium" in Amazon's configuration) is a setting in Home Assistant for when it does not.
+Proven end to end with replayed data on the installed image: the control service's `/motion` turned on with a level of 208 to 247, and the Motion sensor in Home Assistant followed within two seconds and cleared again. A person walking past was seen later, by day, at the default sensitivity. The detector is Amazon's, with Amazon's thresholds, running on the data it was built for, so there is reason to expect it to behave; the sensitivity (0 to 100, default 66, "medium" in Amazon's configuration) is a setting in Home Assistant for when it does not.
 
 Motion is not object recognition. It cannot tell a person from a cat or a shadow.
 
@@ -1037,7 +1037,7 @@ These are the rules the project ran on. Each one has a reason that was learned t
 - The physical button, for reset and for claiming. Only injected events.
 - The front light's patterns as a person sees them, including the fault pattern on the real chip.
 - The infrared brightness setting by eye.
-- Motion with anything real moving, by day or by night. Every Wi-Fi function with a radio.
+- Motion at night, and a clip started by real movement. Every Wi-Fi function with a radio.
 - Echo cancelling and the level control with the camera assembled. A long run of the 16 kHz speaker clock over hours.
 - Night vision over many hours.
 - Two cameras on one network. Several viewers at once over a long time.

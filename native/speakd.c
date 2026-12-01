@@ -1991,15 +1991,19 @@ static void serve(int fd)
 			else
 				respond(fd, "200 OK", "", "{\"identify\": true}\n");
 		} else if (!strcmp(path, "/info") && !strcmp(method, "GET")) {
-			char id[16], name[48], fw[32];
+			char id[16], name[48], fw[32], version[32];
 
 			info_value("id", id, sizeof(id));
 			info_value("name", name, sizeof(name));
 			info_value("firmware", fw, sizeof(fw));
+			/* the release's number, for people ("1.0"); "firmware" is the image's own
+			 * name ("bench100"), which is what an update file names. Empty before 1.0. */
+			info_value("version", version, sizeof(version));
 			respond(fd, "200 OK", "",
 				"{\"id\": \"%s\", \"name\": \"%s\", \"model\": \"PB04JL\", \"firmware\": \"%s\", "
+				"\"version\": \"%s\", "
 				"\"rtsp_port\": %d, \"rtsp_second_path\": \"" SECOND_PATH "\", \"api\": %d}\n",
-				id, name, fw, rtsp_port, CONTROL_API);
+				id, name, fw, version, rtsp_port, CONTROL_API);
 		} else if (!strcmp(path, "/speaker-volume") && !strcmp(method, "GET")) {
 			respond(fd, "200 OK", "", "%d\n", read_volume());
 		} else if (!strcmp(path, "/speaker-volume") && (!strcmp(method, "PUT") || !strcmp(method, "POST"))) {

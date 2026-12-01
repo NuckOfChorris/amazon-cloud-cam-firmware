@@ -283,6 +283,11 @@ static void send_on(const struct lif *l, const unsigned char *b, int n, const st
 
 	memset(&m, 0, sizeof(m));
 	m.imr_ifindex = l->index;
+	/* The address to send FROM. Without it the kernel takes the interface's first
+	 * address, which on the cable is the fixed link-local one: the packet then names
+	 * the routed address and comes from 169.254.x.x, and a listener may refuse a
+	 * sender that is not in its own subnet. */
+	m.imr_address.s_addr = l->addr;
 	setsockopt(sock, IPPROTO_IP, IP_MULTICAST_IF, &m, sizeof(m));
 	sendto(sock, b, n, 0, (const struct sockaddr *)to, sizeof(*to));
 }
