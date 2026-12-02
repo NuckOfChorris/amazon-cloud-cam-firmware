@@ -146,6 +146,8 @@
  *                          "tmp_used": 3, "clock_settable": true,
  *                          "slot": "a", "stream_starts": 1,
  *                          "network": "up", "picture": "up",
+ *                          "storage": "up" (from release 1.6: does the
+ *                          eMMC still answer a read, see native/watchd.c),
  *                          "wifi_restarts": 0, "service_restarts": 0,
  *                          "logs_trimmed": 0, "restarts_in_a_row": 0,
  *                          "watchdog_last": "nothing"}
@@ -1010,7 +1012,7 @@ static void watch_json(const char *text, const char *key, int number, char *out,
 static void health_report(int fd)
 {
 	char watch[700] = "", slot[8] = "null", starts[16] = "null";
-	char network[24], picture[24], wifi_restarts[16], service_restarts[16], trimmed[16], row[16], wlast[180];
+	char network[24], picture[24], storage[24], wifi_restarts[16], service_restarts[16], trimmed[16], row[16], wlast[180];
 	char line[96], temperature[32] = "null", path[64];
 	long uptime = number_in("/proc/uptime"), free_kb = 0, v, hottest = -1;
 	struct statvfs tmp;
@@ -1049,6 +1051,7 @@ static void health_report(int fd)
 	}
 	watch_json(watch, "network", 0, network, sizeof(network));
 	watch_json(watch, "picture", 0, picture, sizeof(picture));
+	watch_json(watch, "storage", 0, storage, sizeof(storage));
 	watch_json(watch, "wifi_restarts", 1, wifi_restarts, sizeof(wifi_restarts));
 	watch_json(watch, "service_restarts", 1, service_restarts, sizeof(service_restarts));
 	watch_json(watch, "logs_trimmed", 1, trimmed, sizeof(trimmed));
@@ -1065,11 +1068,11 @@ static void health_report(int fd)
 	}
 	respond(fd, "200 OK", "",
 		"{\"uptime\": %ld, \"time\": %ld, \"temperature\": %s, \"memory_free\": %ld, \"tmp_used\": %d, "
-		"\"clock_settable\": %s, \"slot\": %s, \"stream_starts\": %s, \"network\": %s, \"picture\": %s, "
+		"\"clock_settable\": %s, \"slot\": %s, \"stream_starts\": %s, \"network\": %s, \"picture\": %s, \"storage\": %s, "
 		"\"wifi_restarts\": %s, \"service_restarts\": %s, \"logs_trimmed\": %s, \"restarts_in_a_row\": %s, "
 		"\"watchdog_last\": %s}\n",
 		uptime, (long)time(NULL), temperature, free_kb, tmp_used, clock_ours ? "true" : "false", slot, starts,
-		network, picture, wifi_restarts, service_restarts, trimmed, row, wlast);
+		network, picture, storage, wifi_restarts, service_restarts, trimmed, row, wlast);
 }
 
 /* The camera has no clock that keeps time across a restart and asks no time

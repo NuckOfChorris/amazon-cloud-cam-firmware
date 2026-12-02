@@ -291,9 +291,9 @@ try:
     h = json.loads(text) if code == 200 else {}
     check("health answers", code == 200 and set(h) == {
         "uptime", "time", "temperature", "memory_free", "tmp_used", "clock_settable", "slot", "stream_starts", "network",
-        "picture", "wifi_restarts", "service_restarts", "logs_trimmed", "restarts_in_a_row", "watchdog_last"}, text)
+        "picture", "storage", "wifi_restarts", "service_restarts", "logs_trimmed", "restarts_in_a_row", "watchdog_last"}, text)
     check("health: without watchd's file and the starts file, their values are null",
-          all(h.get(k, 0) is None for k in ("stream_starts", "network", "picture", "wifi_restarts", "service_restarts",
+          all(h.get(k, 0) is None for k in ("stream_starts", "network", "picture", "storage", "wifi_restarts", "service_restarts",
                                             "logs_trimmed", "restarts_in_a_row", "watchdog_last")), text)
     open(f"{T}/stream-starts", "w").write("3\n")
     open(f"{T}/watchd-status", "w").write(

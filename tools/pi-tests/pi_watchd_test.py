@@ -133,9 +133,22 @@ def calm():
     time.sleep(1.5)
 
 
+STORAGE = os.path.join(os.path.dirname(OWN), "storage-stand-in")
+
+
+def storage(there):
+    if there:
+        with open(STORAGE + ".making", "wb") as f:
+            f.write(b"\x5a" * (1 << 20))
+        os.rename(STORAGE + ".making", STORAGE)
+    elif os.path.exists(STORAGE):
+        os.remove(STORAGE)
+
+
+storage(True)
 proc = subprocess.Popen([binary, OWN, LOGS, SETTINGS, WIFI_LIST, WIFI_WAIT, STATE, str(PORT), COUNT,
                          f"echo wifi >> {ACTIONS}", f"echo service >> {ACTIONS}", f"echo restart >> {ACTIONS}",
-                         "test", "60", NET])
+                         "test", "60", NET], env=dict(os.environ, WATCHD_STORAGE=STORAGE))
 try:
     # ---- nothing wrong, no Wi-Fi network stored
     time.sleep(0.7)
@@ -266,6 +279,26 @@ try:
     open(os.path.join(SETTINGS, "privacy"), "w").write("1\n")
     check("  with privacy on that is as it should be: 'private', and no restart for 22 s",
           wait(lambda: status().get("picture") == "private", 3) and not wait(lambda: actions() != [], 22), f"{status()} {actions()}")
+
+    # ---- the storage (a file stands in for the eMMC; times are a sixtieth)
+    calm()
+    check("the storage answers: 'up' in the status", status().get("storage") == "up", str(status()))
+    t0 = time.time()
+    storage(False)
+    check("the storage gone: 'down' within a few seconds, nothing done yet",
+          wait(lambda: status().get("storage") == "down", 4) and actions() == [], f"{status()} {actions()}")
+    check("  after about 5 s (five minutes) the camera is restarted, and nothing else is tried",
+          wait(lambda: actions() == ["restart"], 8) and time.time() - t0 >= 4, f"{actions()} {time.time() - t0:.1f}")
+    check("  the patience count is not touched (it could not be written)", count() == "0", str(count()))
+    storage(True)
+    check("the storage back: 'up' again", wait(lambda: status().get("storage") == "up", 10), str(status()))
+    calm()
+    open(os.path.join(SETTINGS, "watchdog"), "w").write("0\n")
+    storage(False)
+    check("the setting 'watchdog' at 0: storage gone for 12 s and no restart", not wait(lambda: actions() != [], 12), str(actions()))
+    check("  the status says 'down' all the same", status().get("storage") == "down", str(status()))
+    storage(True)
+    wait(lambda: status().get("storage") == "up", 10)
 
     # ---- switched off
     calm()

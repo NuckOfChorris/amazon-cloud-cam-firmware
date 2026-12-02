@@ -28,6 +28,19 @@
  *   itself within seconds; this is for a video chip or a USB port that only
  *   a restart brings back.)
  *
+ *   THE STORAGE. Once a minute a small piece of the eMMC is read from the
+ *   chip itself (not from memory: O_DIRECT, at a place that changes), by a
+ *   child process, because a read from storage that has stopped answering
+ *   never comes back and cannot be interrupted. A read that fails, or has
+ *   not come back after 20 seconds, counts as "down"; down for 5 minutes:
+ *   the camera is restarted, at once and by the kernel's own call, with no
+ *   program to load and nothing to write (both would wait for the storage).
+ *   Seen once, 1 Dec 2026: after a power-up every read failed, the stream
+ *   and the control service went on from memory, anything not in memory
+ *   hung, and a restart cured it. There is no growing patience here: the
+ *   count cannot be written when the storage is gone. "watchd probe" reads
+ *   five times and says how it went (to try it on a camera).
+ *
  * PATIENCE. A router that is switched off must not make the camera restart
  * every quarter of an hour for ever. <count file> (in a directory of root's,
  * on the storage) holds how many restarts in a row this program has caused:
@@ -49,7 +62,7 @@
  * <own dir>/status tells the control service (GET /health) what it has
  * seen and done, as lines "key=value": watchdog (on, off), network (up,
  * down, unused), service (up, down), picture (up, down, private),
- * wifi_restarts, service_restarts, logs_trimmed (since the start),
+ * storage (up, down), wifi_restarts, service_restarts, logs_trimmed (since the start),
  * restarts_in_a_row (the count), last (the last thing done, with the time
  * since the start), slot (the image slot that is running, from the
  * kernel's command line, which only root can read on this camera), seq.
@@ -57,10 +70,12 @@
  *
  * With "test <divisor> <network file>" every time above is divided by the
  * divisor and "has an address" is "the network file exists" (tests on
- * another computer). Root (it restarts services and the camera, and cuts
+ * another computer); the storage restart then runs the restart command.
+ * $WATCHD_STORAGE names what is read in place of the eMMC. Root (it restarts services and the camera, and cuts
  * root's files); it writes only in its own directory and the count file,
  * and never follows a link. Static, glibc.
  */
+#define _GNU_SOURCE	/* O_DIRECT, and the 64-bit file calls: the eMMC is larger than a 32-bit offset reaches */
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
@@ -73,6 +88,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/reboot.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -94,6 +110,10 @@
 #define LOG_MAX (256L * 1024)
 #define LOG_KEEP (128L * 1024)
 #define ANSWER_MS 5000
+#define STORAGE_EVERY_S 60
+#define STORAGE_WAIT_S 20	/* a read that has not come back by then counts as failed */
+#define STORAGE_RESTART_S 300
+#define STORAGE_BLOCK 4096
 
 static const char *own_dir, *log_dir, *settings_dir, *wifi_list, *wifi_wait, *stream_state, *count_file;
 static const char *wifi_command, *service_command, *restart_command, *network_file;
@@ -101,6 +121,11 @@ static int control_port, divisor = 1;
 static long wifi_restarts, service_restarts, logs_trimmed, seq;
 static char last[160] = "nothing";
 static char slot = '?';		/* the image slot that is running: a, b, or not known */
+static const char *storage_device = "/dev/block/mmcblk0";
+static int storage = 1;		/* does the storage answer? (assumed until a read says otherwise) */
+static pid_t probe_pid;		/* the child that is reading, or 0 */
+static long long probe_started, next_probe;
+static unsigned long probe_round;
 static const char *const extra_logs[] = { "/tmp/otad/log", "/tmp/wifid/log" };
 
 static long long now_s(void)
@@ -373,6 +398,82 @@ static void trim_logs(void)
 	trim(path);
 }
 
+/* One block from the storage itself. O_DIRECT keeps the kernel from
+ * answering out of memory (a plain file in a test does not take it: then
+ * without). 0: read; otherwise the error. May never come back. */
+static int read_storage(unsigned long round)
+{
+	int fd = open(storage_device, O_RDONLY | O_DIRECT | O_LARGEFILE);
+	off64_t size, blocks;
+	void *buf = NULL;
+	ssize_t n;
+
+	if (fd < 0 && errno == EINVAL)
+		fd = open(storage_device, O_RDONLY | O_LARGEFILE);
+	if (fd < 0)
+		return errno ? errno : EIO;
+	size = lseek64(fd, 0, SEEK_END);
+	if (size < 0) {
+		int e = errno;
+
+		close(fd);
+		return e ? e : EIO;
+	}
+	blocks = size / STORAGE_BLOCK;
+	if (blocks < 1 || posix_memalign(&buf, STORAGE_BLOCK, STORAGE_BLOCK)) {
+		close(fd);
+		return ENODATA;
+	}
+	/* another place each time, all over the chip */
+	n = pread64(fd, buf, STORAGE_BLOCK, (off64_t)((round * 7919UL) % (unsigned long)blocks) * STORAGE_BLOCK);
+	close(fd);
+	free(buf);
+	if (n == STORAGE_BLOCK)
+		return 0;
+	return n < 0 && errno ? errno : EIO;
+}
+
+/* Starts a read when one is due and looks how the last one went, without
+ * ever waiting for it. A child that hangs in its read stays there (it
+ * cannot be ended); no other is started while it does. */
+static void look_at_storage(long long now)
+{
+	if (probe_pid > 0) {
+		int status;
+
+		if (waitpid(probe_pid, &status, WNOHANG) == probe_pid) {
+			int ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+
+			if (!ok && storage)
+				say("the storage did not give a block (%s)",
+				    WIFEXITED(status) ? strerror(WEXITSTATUS(status)) : "the read ended badly");
+			else if (ok && !storage)
+				say("the storage answers again");
+			storage = ok;
+			probe_pid = 0;
+		} else if (storage && now - probe_started >= scaled(STORAGE_WAIT_S)) {
+			say("a read from the storage has not come back in %lld s", now - probe_started);
+			storage = 0;
+		}
+		return;
+	}
+	if (now >= next_probe) {
+		pid_t pid = fork();
+
+		next_probe = now + scaled(STORAGE_EVERY_S);
+		if (pid == 0) {
+			int e = read_storage(probe_round);
+
+			_exit(e == 0 ? 0 : e > 0 && e < 126 ? e : 125);
+		}
+		if (pid > 0) {
+			probe_pid = pid;
+			probe_started = now;
+			probe_round++;
+		}
+	}
+}
+
 static void write_status(int on, int network, int service, int picture, long count)
 {
 	static const char *const three[] = { "private", "down", "up" };
@@ -390,10 +491,11 @@ static void write_status(int on, int network, int service, int picture, long cou
 			close(fd);
 		return;
 	}
-	fprintf(f, "watchdog=%s\nnetwork=%s\nservice=%s\npicture=%s\nwifi_restarts=%ld\nservice_restarts=%ld\n"
+	fprintf(f, "watchdog=%s\nnetwork=%s\nservice=%s\npicture=%s\nstorage=%s\nwifi_restarts=%ld\nservice_restarts=%ld\n"
 		   "logs_trimmed=%ld\nrestarts_in_a_row=%ld\nlast=%s\nslot=%c\nseq=%ld\n",
 		on ? "on" : "off", network < 0 ? "unused" : network ? "up" : "down", service ? "up" : "down",
-		three[picture + 1], wifi_restarts, service_restarts, logs_trimmed, count, last, slot, ++seq);
+		three[picture + 1], storage ? "up" : "down", wifi_restarts, service_restarts, logs_trimmed, count, last, slot,
+		++seq);
 	fclose(f);
 	rename(tmp, path);
 }
@@ -412,15 +514,43 @@ static void restart_camera(long count, const char *why, int on, int network, int
 	sleep(scaled(60));
 }
 
+/* The storage does not answer: restart now. Not through restart_camera():
+ * the count file, sync() and a shell from the storage would each wait for
+ * what is gone. The kernel's own call needs none of them. */
+static void restart_for_storage(long long lost_for, int on, int network, int service, int picture, long count)
+{
+	say("RESTARTING THE CAMERA: the storage has not answered for %lld s", lost_for);
+	write_status(on, network, service, picture, count);
+	if (divisor > 1)
+		run(restart_command);	/* a test */
+	else
+		reboot(RB_AUTOBOOT);
+	sleep(scaled(60));
+}
+
 int main(int argc, char **argv)
 {
-	long long start, net_lost = -1, service_lost = -1, picture_lost = -1, good_since = -1;
+	long long start, net_lost = -1, service_lost = -1, picture_lost = -1, good_since = -1, storage_lost = -1;
 	long long next_logs = 0, next_service;
 	int wifi_done = 0, service_done = 0, service = 1;
 	char path[300];
 
+	if (getenv("WATCHD_STORAGE"))
+		storage_device = getenv("WATCHD_STORAGE");
+	if (argc == 2 && !strcmp(argv[1], "probe")) {
+		unsigned long i;
+		int bad = 0;
+
+		for (i = 0; i < 5; i++) {
+			int e = read_storage(i);
+
+			printf("read %lu of %s: %s\n", i + 1, storage_device, e ? strerror(e) : "a block");
+			bad += e != 0;
+		}
+		return bad != 0;
+	}
 	if (argc != 12 && argc != 15) {
-		fprintf(stderr, "usage: watchd <own dir> <log dir> <settings dir> <wifi list file> <wifi wait file> "
+		fprintf(stderr, "usage: watchd probe | watchd <own dir> <log dir> <settings dir> <wifi list file> <wifi wait file> "
 				"<stream state file> <control port> <count file> <wifi restart command> "
 				"<service restart command> <restart command> [test <divisor> <network file>]\n");
 		return 1;
@@ -499,6 +629,16 @@ int main(int argc, char **argv)
 		if (now >= next_logs) {
 			trim_logs();
 			next_logs = now + scaled(LOG_EVERY_S);
+		}
+		look_at_storage(now);
+		if (storage)
+			storage_lost = -1;
+		else if (storage_lost < 0)
+			storage_lost = now;
+		if (on && storage_lost >= 0 && now - storage_lost >= scaled(STORAGE_RESTART_S)) {
+			restart_for_storage(now - storage_lost, on, network, service, picture, count);
+			/* (still here: a test, or a restart that did not happen) */
+			storage_lost = -1;
 		}
 
 		/* the network */

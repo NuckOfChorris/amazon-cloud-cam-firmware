@@ -255,7 +255,7 @@ src_path, out_path = argv[:2]
 # must start with "bench" (the bootloader starts no other) and the number in
 # it must count upwards (the updater refuses a lower one unless the button
 # was pressed): 1.0 is "bench100", 1.12 is "bench112", 2.0 is "bench200".
-VERSION = (1, 5)
+VERSION = (1, 6)
 assert VERSION[0] >= 1 and 0 <= VERSION[1] < 100
 SUFFIX = b"x" if trial_fail else b"w" if no_watchdogd else b""      # test images, never installed for good
 RELEASE = b"%d.%d" % VERSION + SUFFIX

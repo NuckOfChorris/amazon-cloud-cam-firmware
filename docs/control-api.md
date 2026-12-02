@@ -1,6 +1,6 @@
 # Network interfaces of the firmware
 
-This page describes what a converted camera offers on the network, as implemented in firmware release 1.5 (control service API level 13):
+This page describes what a converted camera offers on the network, as implemented in firmware release 1.6 (control service API level 13):
 
 - the **control service**, a small HTTP service on TCP port 8555 (`native/speakd.c`);
 - the **announcement** by multicast DNS (`native/mdnsd.c`);
@@ -130,7 +130,7 @@ The level is defined in one place, `native/api-level.h`, which the control servi
 | `GET /light-colour` | | `ffffff` | |
 | `PUT /light-colour` | Six hexadecimal digits: red, green, blue | The digits | The brightness is in them: `400000` is a dim red |
 | `GET /snapshot` | | The stream's latest key frame: a small H.264 file, `video/h264` | A still picture without opening the stream. See [still picture](#still-picture). `503` while there is no picture, `409` with privacy on |
-| `GET /health` | | `{"uptime": 86400, "time": 1796000000, "temperature": 57.0, "memory_free": 41000, "tmp_used": 3, "clock_settable": true, "slot": "a", "stream_starts": 1, "network": "up", "picture": "up", "wifi_restarts": 0, "service_restarts": 0, "logs_trimmed": 0, "restarts_in_a_row": 0, "watchdog_last": "nothing"}` | Seconds running; the camera's clock in seconds since 1970; degrees Celsius on the board; kB of memory free or only cache; per cent of the RAM disk in use; the image slot that is running; how often the stream's pipeline was started since the camera was; and what the camera's own watchdog has seen and done (see [looking after itself](#looking-after-itself)): `network` is `up`, `down` or `unused` (no Wi-Fi network stored), `picture` is `up`, `down` or `private`. `null` where the watchdog says nothing |
+| `GET /health` | | `{"uptime": 86400, "time": 1796000000, "temperature": 57.0, "memory_free": 41000, "tmp_used": 3, "clock_settable": true, "slot": "a", "stream_starts": 1, "network": "up", "picture": "up", "storage": "up", "wifi_restarts": 0, "service_restarts": 0, "logs_trimmed": 0, "restarts_in_a_row": 0, "watchdog_last": "nothing"}` | Seconds running; the camera's clock in seconds since 1970; degrees Celsius on the board; kB of memory free or only cache; per cent of the RAM disk in use; the image slot that is running; how often the stream's pipeline was started since the camera was; and what the camera's own watchdog has seen and done (see [looking after itself](#looking-after-itself)): `network` is `up`, `down` or `unused` (no Wi-Fi network stored), `picture` is `up`, `down` or `private`. `null` where the watchdog says nothing |
 | `PUT /time` | Seconds since 1970 | `{"time": <n>}` | Sets the camera's clock, which starts in the past after every restart. `503` if the service may not set it |
 | `GET /record` | | `on` or `off` | |
 | `PUT /record` | `on` or `off` | The word | On: movement is also written to clips on the camera. See [clips](#clips-of-motion) |
@@ -379,8 +379,10 @@ Amazon's sound detector is on the camera's system partition (the GStreamer eleme
 | A network address (only when a Wi-Fi network is stored) | 5 minutes: Wi-Fi is started again | 15 minutes: the camera is restarted |
 | An answer from the control service (`GET /info` on the loopback, once a minute) | 10 minutes: the service is started again | 20 minutes: the camera is restarted |
 | The picture, with privacy off | | 15 minutes: the camera is restarted |
+| The storage (release 1.6 on): a block read from the eMMC itself once a minute, by a child process; a read that fails or is not back in 20 seconds counts | | 5 minutes: the camera is restarted, by the kernel's own call, with no program loaded and nothing written |
 
 - Each restart in a row doubles the "restarted" times (15, 30, 60, 120 minutes, then 4 hours for good); ten quiet minutes set that back. The count is kept in `/data/bench/watchd-count`.
+- The storage restart has no growing patience: the count cannot be written when the storage is gone. `GET /health` says `storage` (`up`, `down`) from release 1.6 on, in firmware of the same API level.
 - The setting `watchdog` switches the restarting off.
 - Every log in RAM that passes 256 kB is cut back to its newest 128 kB, once a minute, whatever the setting says.
 - `benchguard`, a shell script that needs none of our programs: seven minutes after the start, a slot that is still on trial means a restart. So an update in which our programs do not run at all still comes back by itself.
