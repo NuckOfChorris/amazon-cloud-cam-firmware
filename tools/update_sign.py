@@ -4,7 +4,7 @@
     python update_sign.py keygen <private key file>
     python update_sign.py public <private key file>
     python update_sign.py header <private key file>      (native/update-key.h, to standard output)
-    python update_sign.py sign <private key file> <boot image> <output .ccupdate>
+    python update_sign.py sign <private key file> <boot image> <output .ccupdate> [<notes file> | none]
     python update_sign.py show <.ccupdate> [<public key hex>]
 
 The camera installs an update only if it is signed with the key whose public
@@ -24,6 +24,17 @@ The update file:
                          size=<bytes of the image>
                          sha512=<of the image, hexadecimal>
     bytes 336..      the boot image, exactly as tools/make_bootimg.py wrote it
+    after the image  optionally "\nCLOUDCAM-NOTES1\n" and the release's notes
+                     as text (UTF-8, at most 16 kB)
+
+The notes are for whoever is offered the file (Home Assistant shows them
+before an update). They are NOT signed and NOT for the camera: whoever
+sends the file to a camera sends the header and the image and stops there
+(tools/update_send.py and the integration both do; the camera's updater
+takes a file of exactly that length and no other). "sign" takes them from
+the part of CHANGELOG.md (beside this repository's tools directory) that is
+headed "## <release number>", or from the file given; "none" leaves them
+out.
 
 "sign" refuses anything the camera's bootloader (ninth build) would not
 start, so that a signature is only ever put under an image that can run:
@@ -53,6 +64,30 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 MAGIC = b"CLOUDCAM-UPDATE1"
 MANIFEST = 256
 HEADER = len(MAGIC) + 64 + MANIFEST
+NOTES_MARK = b"\nCLOUDCAM-NOTES1\n"
+NOTES_MAX = 16384
+
+
+def notes_for(release, given):
+    """The release's notes as bytes, or b"": from the file given, or from CHANGELOG.md's part for this release."""
+    if given == "none":
+        return b""
+    if given:
+        text = open(given, encoding="utf-8").read().strip()
+    else:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "CHANGELOG.md")
+        if not release or not os.path.exists(path):
+            return b""
+        lines = open(path, encoding="utf-8").read().splitlines()
+        if "## " + release not in lines:
+            return b""
+        start = lines.index("## " + release) + 1
+        end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+        text = "\n".join(lines[start:end]).strip()
+    blob = text.encode("utf-8")
+    if len(blob) > NOTES_MAX:
+        sys.exit("STOP: the notes are longer than %d bytes" % NOTES_MAX)
+    return blob
 
 
 def load(path):
@@ -132,7 +167,7 @@ def main():
               " * The private half is not in this repository. */")
         for i in range(0, 32, 8):
             print("\t" + " ".join(f"0x{b:02x}," for b in pub[i:i + 8]))
-    elif len(a) == 4 and a[0] == "sign":
+    elif len(a) in (4, 5) and a[0] == "sign":
         key = load(a[1])
         img = open(a[2], "rb").read()
         refuse_unless_startable(img)
@@ -145,23 +180,30 @@ def main():
         if len(text) > MANIFEST:
             sys.exit("STOP: the manifest does not fit")
         manifest = text.ljust(MANIFEST, b"\0")
-        out = MAGIC + key.sign(manifest) + manifest + img
+        notes = notes_for(release, a[4] if len(a) == 5 else None)
+        out = MAGIC + key.sign(manifest) + manifest + img + (NOTES_MARK + notes if notes else b"")
         open(a[3], "wb").write(out)
         # what was written is what was meant, and its signature holds
         back = open(a[3], "rb").read()
         key.public_key().verify(back[16:80], back[80:HEADER])
-        if back != out or hashlib.sha512(back[HEADER:]).hexdigest().encode() not in back[80:HEADER]:
+        if back != out or hashlib.sha512(back[HEADER:HEADER + len(img)]).hexdigest().encode() not in back[80:HEADER]:
             os.remove(a[3])
             sys.exit("STOP: the update file did not read back as written")
-        print(f"{a[3]}: update \"{name}\"{f', release {release}' if release else ''}, {len(out)} bytes ({len(img)} of image), "
-              f"signed with the key whose public half is {public_hex(key)}")
+        print(f"{a[3]}: update \"{name}\"{f', release {release}' if release else ''}, {len(out)} bytes ({len(img)} of image, "
+              f"{len(notes)} of notes), signed with the key whose public half is {public_hex(key)}")
     elif len(a) in (2, 3) and a[0] == "show":
         blob = open(a[1], "rb").read()
         if blob[:16] != MAGIC or len(blob) < HEADER:
             sys.exit("not an update file")
         manifest = blob[80:HEADER]
         print(manifest.rstrip(b"\0").decode("ascii", "replace").strip())
-        print("image bytes present:", len(blob) - HEADER)
+        size = next((int(l[5:]) for l in manifest.split(b"\n") if l.startswith(b"size=") and l[5:].isdigit()), len(blob) - HEADER)
+        print("image bytes present:", min(size, len(blob) - HEADER))
+        tail = blob[HEADER + size:]
+        if tail.startswith(NOTES_MARK):
+            print("notes: %d bytes" % (len(tail) - len(NOTES_MARK)))
+        elif tail:
+            print("after the image: %d bytes that are not notes" % len(tail))
         if len(a) == 3:
             try:
                 Ed25519PublicKey.from_public_bytes(bytes.fromhex(a[2])).verify(blob[16:80], manifest)

@@ -255,7 +255,7 @@ src_path, out_path = argv[:2]
 # must start with "bench" (the bootloader starts no other) and the number in
 # it must count upwards (the updater refuses a lower one unless the button
 # was pressed): 1.0 is "bench100", 1.12 is "bench112", 2.0 is "bench200".
-VERSION = (1, 6)
+VERSION = (1, 7)
 assert VERSION[0] >= 1 and 0 <= VERSION[1] < 100
 SUFFIX = b"x" if trial_fail else b"w" if no_watchdogd else b""      # test images, never installed for good
 RELEASE = b"%d.%d" % VERSION + SUFFIX
@@ -676,8 +676,25 @@ service benchguard /system/bin/sh /bench/guard.sh
         # /system is system_a whichever slot the boot image was started from
         edit("fstab.mt7628", "by-name/system    /system", "by-name/system_a  /system")
         edit("fstab.mt7628", "wait,slotselect,verify", "wait,verify")
+        # From release 1.7 our static programs are one file, /bench/multi, and
+        # each is a link to it (native/multi.c says why: one copy of the C
+        # library in place of fifteen, and an image a third smaller). A
+        # directory without "multi" gives an image with the single programs,
+        # as before.
+        multi_path = os.path.join(wifi_dir, "multi")
+        in_multi = set()
+        if os.path.exists(multi_path):
+            in_multi = set(l[len("PROGRAM("):-1] for l in open(os.path.join(wifi_dir, "multi-list.h")).read().split() if l.startswith("PROGRAM("))
+            add("bench/multi", open(multi_path, "rb").read(), 0o100755, template_file)
+
+        def program(prog, name=None):
+            if prog in in_multi:
+                add(name or "bench/" + prog, b"multi", 0o120777, template_file)
+            else:
+                add(name or "bench/" + prog, open(os.path.join(wifi_dir, prog), "rb").read(), 0o100755, template_file)
+
         for prog in ("speak", "speakd", "spkbus", "mdnsd", "ledd", "keyd", "slotctl", "otad", "wifid", "watchd"):
-            add("bench/" + prog, open(os.path.join(wifi_dir, prog), "rb").read(), 0o100755, template_file)
+            program(prog)
         # Set-up mode (native/setup-init.sh, from release 1.4): the camera as a
         # Wi-Fi network of its own, with a page for giving it a network. The
         # driver for that, mt7628.ko, is MediaTek's access point driver built
@@ -687,7 +704,7 @@ service benchguard /system/bin/sh /bench/guard.sh
         add("bench/setup.sh", open(os.path.join(wifi_dir, "setup-init.sh"), "rb").read().replace(b"\r\n", b"\n"),
             0o100755, template_file)
         for prog in ("apload", "setupd"):
-            add("bench/" + prog, open(os.path.join(wifi_dir, prog), "rb").read(), 0o100755, template_file)
+            program(prog)
         add("bench/setup-page", b"", 0o040755, template_dir)
         add("bench/setup-page/index.html", open(os.path.join(wifi_dir, "setup-page", "index.html"), "rb").read().replace(b"\r\n", b"\n"),
             0o100644, template_file)
@@ -714,6 +731,9 @@ service benchguard /system/bin/sh /bench/guard.sh
                     (("gstrun", "bench/gstrun"), ("h264serve", "bench/h264serve"),
                      ("stream-init.sh", "bench/stream.sh")))
     for local, name in stream_files:
+        if wifi_dir and local in in_multi:
+            add(name, b"multi", 0o120777, template_file)
+            continue
         blob = open(os.path.join(stream_dir, local), "rb").read()
         if name.endswith(".sh"):
             blob = blob.replace(b"\r\n", b"\n")

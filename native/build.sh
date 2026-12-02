@@ -65,6 +65,8 @@ mipsel-linux-gnu-gcc -mips32r2 -msoft-float -Os -fPIE -pie \
 python3 fix_dynamic.py geoboot
 mipsel-linux-gnu-gcc -mips32r2 -msoft-float -Os -fPIE -pie     -fno-stack-protector -fno-builtin -nostdlib -nostartfiles     -Wl,-dynamic-linker,/system/bin/linker -Wl,--hash-style=sysv     -Wl,-rpath-link,$FW/sys/lib -Wl,-e,__start     -Wl,--export-dynamic -o gstrun gstrun.c -L$FW/sys/lib -lgstreamer-1.0 -lgobject-2.0 -lglib-2.0 -lgc6500util -lc
 python3 fix_dynamic.py gstrun
+# all the static programs of the image as one file (see multi.c)
+bash build-multi.sh
 ls -l hello v4l2cap h264serve geoboot gstrun
 mipsel-linux-gnu-readelf -d geoboot | grep -E "NEEDED|HASH|FLAGS"
 mipsel-linux-gnu-readelf -l geoboot | grep -E "interpreter|Type|DYN"

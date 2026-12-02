@@ -133,9 +133,16 @@ blob = open(rest[0], "rb").read()
 if blob[:16] != b"CLOUDCAM-UPDATE1":
     sys.exit("STOP: not an update file (make one with tools/update_sign.py)")
 name = ""
+size = None
 for part in blob[80:336].split(b"\n"):
     if part.startswith(b"name=") and not name:
         name = part[5:].decode("ascii", "replace")
+    if part.startswith(b"size=") and size is None and part[5:].isdigit():
+        size = int(part[5:])
+# What follows the image (the release's notes, see tools/update_sign.py) is
+# not for the camera: its updater takes the header and the image, no more.
+if size is not None and len(blob) > 336 + size:
+    blob = blob[:336 + size]
 fw, before = look()
 if before is None:
     sys.exit("STOP: the camera does not answer, or the login is not right, or it has no updater")

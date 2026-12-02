@@ -63,7 +63,7 @@ Related pages:
 |---|---|
 | Control of the boot chain | Done. Our RSA key replaces Amazon's in the camera's 1 MB NOR flash chip. That needed the chip off the board once |
 | Bootloader | Our build of Amazon's published U-Boot source, tenth build, in both eMMC bootloader slots. The eighth build is the recovery copy in the NOR |
-| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.6 |
+| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.7 |
 | Video | 1920x1080 H.264 at up to 30 frames/s, encoded by the camera's video chip, served as RTSP with a login |
 | Sound | Microphone as an Opus track. Speaker for announcements. Two-way talk with the video chip's echo canceller |
 | Night vision | Automatic, or forced day or night. Infrared brightness can be fixed |
@@ -1165,7 +1165,7 @@ These are the rules the project ran on. Each one has a reason that was learned t
 - **The first-stage loader is still Amazon's 2017 binary.** Our reading of it is from the 2019 source plus disassembly of the parts that mattered.
 - **The kernel is Amazon's 3.10.108 binary** and cannot be replaced while the Wi-Fi driver is wanted. It takes no module of ours. Two driver faults (the codec clock, the Ethernet address) are worked around, not fixed.
 - **The codec register correction** writes a register behind the kernel driver's back. It has held in every test. It is still a workaround.
-- **Static programs are large.** Each is 650 to 800 kB. The image is about 10 MB of a 12 MiB limit.
+- **Static programs are large**, and that was cured in release 1.7. Each is 650 to 860 kB, most of it the same C library, and by release 1.6 the image was 12.22 MB of the 12 MiB the bootloader and the updater take. The kernel unpacks its ramdisk with gzip only, and gzip looks back 32 kB: it cannot see that fifteen programs carry fifteen copies of one library. Now the programs are linked into one file under fifteen names (`native/multi.c`, `native/build-multi.sh`): each is compiled as before, joined into one object, its `main` renamed and every other name it defines given the program's name in front, and one small `main` picks the program by the name it was called by. No program's source changed. The image is 7.7 MB. (Making the names local, the obvious way, does not link on MIPS: position-independent code reaches a local name in another way than a global one, and the compiler has chosen by then.)
 - **Motion costs night vision some light-sensor readings.** With the motion branch running, the night vision element fails to read the light sensor about once in ten tries (none without it): the analysis stream is 4.4 MB a second on the same USB link as the chip's control requests. The element reads again a second later and was seen switching to night correctly. Night-to-day over many mornings has not been watched.
 - **`/proc/idme` missing** is unexplained for the stock system.
 - **Converting a camera needs the NOR chip off the board.** There is no software-only route.

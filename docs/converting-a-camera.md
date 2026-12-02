@@ -149,7 +149,7 @@ Check each signed file with `tools/fit_verify.py <fit> <key tree>`. It runs the 
 
 ### A6. Build the programs for the camera
 
-`native/build.sh` on the build machine builds our programs with Debian's MIPS cross compiler. Two of them (`gstrun`, `geoboot`) link against Amazon's libraries, so the script needs the extracted `/system` of a camera. That only exists after step B9 of the first camera.
+`native/build.sh` on the build machine builds our programs with Debian's MIPS cross compiler, each by itself and, from release 1.7, all the static ones once more as one file, `multi` (with `multi-list.h`, the list of what is in it). Put both into the directory given to `tools/make_bootimg.py`: the image then holds `multi` and a link to it for each program, and is a third smaller. Without `multi` the image is built from the single programs. Two of them (`gstrun`, `geoboot`) link against Amazon's libraries, so the script needs the extracted `/system` of a camera. That only exists after step B9 of the first camera.
 
 `native/dropbear/build-dropbear.sh` builds the SSH server from Debian's source package for Dropbear 2025.89 and checks the tarball's checksum first.
 

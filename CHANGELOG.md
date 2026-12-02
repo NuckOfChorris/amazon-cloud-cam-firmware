@@ -4,6 +4,15 @@ What changed in each release of the camera's firmware. The release number is wha
 
 Before 1.0 the images had build names, `bench1` to `bench28`; what each of those brought is told in [docs/writeup.md](docs/writeup.md). The Home Assistant integration has its own list in its own repository.
 
+## 1.7
+
+2 December 2026
+
+- **The image is a third smaller**: 7.7 MB in place of 12.2 MB, of the 12 MB the camera takes. Our fifteen programs each carried their own copy of the C library; they are now one file under fifteen names. Nothing about how they work has changed.
+- **An update file can carry its release's notes.** Home Assistant shows them before an update (integration 0.14.0). They ride behind the image and are not sent to the camera.
+- `GET /health` has `storage_written`: how much has been written to the camera's storage since it started. Home Assistant adds it up over time, which shows how hard the firmware is on the chip.
+- `GET /health` has `storage_life_used`, the chip's own estimate of its wear, for chips that give one. The test camera's chip is of an older kind that does not.
+
 ## 1.6
 
 2 December 2026

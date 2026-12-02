@@ -148,6 +148,13 @@
  *                          "network": "up", "picture": "up",
  *                          "storage": "up" (from release 1.6: does the
  *                          eMMC still answer a read, see native/watchd.c),
+ *                          "storage_written": 5123 (from release 1.7: kB
+ *                          written to the eMMC since the start),
+ *                          "storage_life_used": null (per cent of the
+ *                          chip's life used, by the chip's own estimate;
+ *                          null when the chip gives none: only eMMC of
+ *                          version 5.0 and later do, and the test unit's is
+ *                          4.5),
  *                          "wifi_restarts": 0, "service_restarts": 0,
  *                          "logs_trimmed": 0, "restarts_in_a_row": 0,
  *                          "watchdog_last": "nothing"}
@@ -1012,7 +1019,7 @@ static void watch_json(const char *text, const char *key, int number, char *out,
 static void health_report(int fd)
 {
 	char watch[700] = "", slot[8] = "null", starts[16] = "null";
-	char network[24], picture[24], storage[24], wifi_restarts[16], service_restarts[16], trimmed[16], row[16], wlast[180];
+	char network[24], picture[24], storage[24], written[24] = "null", life[8] = "null", wifi_restarts[16], service_restarts[16], trimmed[16], row[16], wlast[180];
 	char line[96], temperature[32] = "null", path[64];
 	long uptime = number_in("/proc/uptime"), free_kb = 0, v, hottest = -1;
 	struct statvfs tmp;
@@ -1052,6 +1059,30 @@ static void health_report(int fd)
 	watch_json(watch, "network", 0, network, sizeof(network));
 	watch_json(watch, "picture", 0, picture, sizeof(picture));
 	watch_json(watch, "storage", 0, storage, sizeof(storage));
+	/* how much the eMMC has been written to since the start: the tenth
+	 * number of its line in /proc/diskstats is 512-byte sectors */
+	f = fopen("/proc/diskstats", "r");
+	while (f && fgets(line, sizeof(line), f)) {
+		char name[32];
+		unsigned long long sectors;
+
+		if (sscanf(line, "%*u %*u %31s %*u %*u %*u %*u %*u %*u %llu", name, &sectors) == 2 && !strcmp(name, "mmcblk0")) {
+			snprintf(written, sizeof(written), "%llu", sectors / 2);
+			break;
+		}
+	}
+	if (f)
+		fclose(f);
+	/* the chip's own estimate of its wear, two numbers of 1 (up to 10 per
+	 * cent used) to 11 (past its life); 0 is "the chip does not say" */
+	f = fopen("/sys/block/mmcblk0/device/life_time", "r");
+	if (f) {
+		unsigned int a = 0, b = 0;
+
+		if (fgets(line, sizeof(line), f) && sscanf(line, "%x %x", &a, &b) == 2 && (a || b) && a <= 11 && b <= 11)
+			snprintf(life, sizeof(life), "%u", (a > b ? a : b) * 10);
+		fclose(f);
+	}
 	watch_json(watch, "wifi_restarts", 1, wifi_restarts, sizeof(wifi_restarts));
 	watch_json(watch, "service_restarts", 1, service_restarts, sizeof(service_restarts));
 	watch_json(watch, "logs_trimmed", 1, trimmed, sizeof(trimmed));
@@ -1069,10 +1100,11 @@ static void health_report(int fd)
 	respond(fd, "200 OK", "",
 		"{\"uptime\": %ld, \"time\": %ld, \"temperature\": %s, \"memory_free\": %ld, \"tmp_used\": %d, "
 		"\"clock_settable\": %s, \"slot\": %s, \"stream_starts\": %s, \"network\": %s, \"picture\": %s, \"storage\": %s, "
+		"\"storage_written\": %s, \"storage_life_used\": %s, "
 		"\"wifi_restarts\": %s, \"service_restarts\": %s, \"logs_trimmed\": %s, \"restarts_in_a_row\": %s, "
 		"\"watchdog_last\": %s}\n",
 		uptime, (long)time(NULL), temperature, free_kb, tmp_used, clock_ours ? "true" : "false", slot, starts,
-		network, picture, storage, wifi_restarts, service_restarts, trimmed, row, wlast);
+		network, picture, storage, written, life, wifi_restarts, service_restarts, trimmed, row, wlast);
 }
 
 /* The camera has no clock that keeps time across a restart and asks no time
