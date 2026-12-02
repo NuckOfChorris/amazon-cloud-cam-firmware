@@ -445,7 +445,7 @@ During the conversion the camera's network is Ethernet through the test pads and
 
 Find it with `python tools/mdns_find.py`. It serves clients on its own subnet only.
 
-**Wi-Fi** works from release 1.1 on (first joined on the first camera on 1 December 2026). Store the network from Home Assistant (below) while the cable is still attached, and do the first join with the cable and the console still attached. **GAP:** a camera that knows no network cannot be given one without a cable: Amazon's Wi-Fi driver cannot be an access point.
+**Wi-Fi** works from release 1.1 on (first joined on the first camera on 1 December 2026). Store the network from Home Assistant (below) while the cable is still attached, and do the first join with the cable and the console still attached. From release 1.4 on a camera that knows no network becomes a network of its own (set-up mode) and can be given one from a phone, if the image holds the access point driver: MediaTek's own access point driver for this chip (version 4.0.1.3, the package `mt7628-p4rev-120395` of their SDK for Linux 3.10.14), built with `tools/apdriver/build.sh` and put into the directory given to `tools/make_bootimg.py` as `mt7628.ko`. The source is MediaTek's and is not in this repository. Without the module the image is built without set-up mode, and `make_bootimg.py` says so.
 
 ### B16. Later firmware
 
@@ -486,7 +486,7 @@ A new **bootloader** still needs the cable and the prompt.
 | A slot is stuck on trial and the camera restarts in a loop | Stop at the bootloader prompt. With the ninth build: `storagewrite on`, `slots set a 15 0 1`, `storagewrite off` (name the slot that holds a good image) |
 | An update over the network is bad | Wait. After three failed starts the camera returns to the old image by itself |
 | A new image starts Linux but nothing of ours runs, and it does not restart | Power-cycle it. Each power cycle costs the trial a start. After the last one the old image is back |
-| The login is lost | Hold the button for ten seconds, then claim again. Or set a new one over SSH |
+| The login is lost | Hold the button for ten seconds, then claim again (from release 1.5 that also forgets the Wi-Fi networks: the camera then comes up in set-up mode). Or set a new one over SSH |
 | Everything on the eMMC is wrong | Reset held at a cold power-up, then write partitions back from the eMMC dump with `emmc_write.py` |
 | Going back to stock entirely | Not done on any camera. From the record it would be: write the stock partitions back to the eMMC first, then the stock dump to the NOR chip on the jig. **Never start Amazon's boot image while the NOR still holds our key** |
 
@@ -501,7 +501,7 @@ A new **bootloader** still needs the cable and the prompt.
 7. A camera whose slot a holds a firmware version other than Fire OS 5.6.3.0.
 8. The exact commands for the failing-trial test, and a shorter write order for the eMMC than the one replayed from the first camera.
 9. A slot record that differs from the first camera's.
-10. Wi-Fi: proven on one camera and one network. No set-up without a cable for a camera that knows no network.
+10. Wi-Fi: proven on one camera and one network. Set-up mode: one camera, one phone, and only with a driver that is not ours to give.
 11. Reassembly, and how the camera behaves when closed.
 
 Also not tested on any camera, and so not promised here: the eighth build written on the jig as the first content of a fresh chip (B4), a console capture of the eighth build starting from the NOR (B6), the physical button for claiming (B14), and a power supply other than a PC's USB port.

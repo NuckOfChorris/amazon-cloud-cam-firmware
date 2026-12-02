@@ -432,6 +432,43 @@ check("a wpa_cli that never answers does not stop wifid for good (it is ended af
 stop("wifid")
 subprocess.run(["pkill", "-f", T + "/wpa_cli"], capture_output=True)
 shutil.copy(T + "/wpa_cli.good", T + "/wpa_cli")
+# ---- forgetting without a request from the network: a failed set-up
+# (forget-newest, looked at when wifid starts) and a reset by the button
+# (forget-all, looked at all the time)
+stop("speakd")
+stop("wifid")
+for name in ("networks", "wpa.conf"):
+    try:
+        os.remove(T + "/wifi/" + name)
+    except OSError:
+        pass
+start_wifid(no_cable=True)
+request(f"add {hexname('Older')} {'aa' * 32}\n")
+wait_seq(1)
+request(f"add {hexname('Newest')} {'bb' * 32}\n")
+st = wait_seq(2)
+check("two networks stored, the newest first", st.get("count") == "2" and st.get("ssid0") == hexname("Newest"), str(st))
+stop("wifid")
+open(T + "/wifi/forget-newest", "w").close()
+start_wifid(no_cable=True)
+st = status()
+conf = read("wpa.conf") or ""
+check("forget-newest at the start: the newest is gone, the older stays, the file is gone",
+      st.get("count") == "1" and st.get("ssid0") == hexname("Older") and not os.path.exists(T + "/wifi/forget-newest")
+      and "bb" * 32 not in conf and "aa" * 32 in conf, str(st))
+open(T + "/apply.log", "w").close()
+open(T + "/wifi/forget-all", "w").close()
+st = wait_seq(1)
+check("forget-all while running: nothing stored and no wpa.conf, although there is no other way in",
+      st.get("count") == "0" and read("wpa.conf") is None and "reset" in st.get("result", "")
+      and not os.path.exists(T + "/wifi/forget-all"), str(st))
+check("  and the apply command is run with \"off\"", wait_applied("off\n") == "off\n", repr(applied()))
+os.symlink("/etc/passwd", T + "/wifi/forget-all")
+time.sleep(2.5)
+check("a link named forget-all is removed and does nothing",
+      not os.path.lexists(T + "/wifi/forget-all") and status().get("seq") == "1", str(status()))
+check("  and what it pointed at is still there", os.path.exists("/etc/passwd"))
+
 start_wifid()
 start_speakd(with_wifi=False)
 s, body = client("get")

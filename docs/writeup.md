@@ -46,15 +46,16 @@ Related pages:
 30. [The infrared setting](#the-infrared-setting)
 31. [Updates from Home Assistant](#updates-from-home-assistant)
 32. [Wi-Fi networks without a cable](#wi-fi-networks-without-a-cable)
-33. [Motion](#motion)
-34. [Later additions](#later-additions)
-35. [The second stream](#the-second-stream)
-36. [Looking after itself, and other additions](#looking-after-itself-and-other-additions)
-37. [Sound against picture](#sound-against-picture)
-38. [Safety rules and the reasons behind them](#safety-rules-and-the-reasons-behind-them)
-39. [What is not done, not tested, or known to be weak](#what-is-not-done-not-tested-or-known-to-be-weak)
-40. [Other findings](#other-findings)
-41. [Sources](#sources)
+33. [Set-up mode: the camera as its own network](#set-up-mode-the-camera-as-its-own-network)
+34. [Motion](#motion)
+35. [Later additions](#later-additions)
+36. [The second stream](#the-second-stream)
+37. [Looking after itself, and other additions](#looking-after-itself-and-other-additions)
+38. [Sound against picture](#sound-against-picture)
+39. [Safety rules and the reasons behind them](#safety-rules-and-the-reasons-behind-them)
+40. [What is not done, not tested, or known to be weak](#what-is-not-done-not-tested-or-known-to-be-weak)
+41. [Other findings](#other-findings)
+42. [Sources](#sources)
 
 ## Summary
 
@@ -62,14 +63,14 @@ Related pages:
 |---|---|
 | Control of the boot chain | Done. Our RSA key replaces Amazon's in the camera's 1 MB NOR flash chip. That needed the chip off the board once |
 | Bootloader | Our build of Amazon's published U-Boot source, tenth build, in both eMMC bootloader slots. The eighth build is the recovery copy in the NOR |
-| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.3 |
+| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.5 |
 | Video | 1920x1080 H.264 at up to 30 frames/s, encoded by the camera's video chip, served as RTSP with a login |
 | Sound | Microphone as an Opus track. Speaker for announcements. Two-way talk with the video chip's echo canceller |
 | Night vision | Automatic, or forced day or night. Infrared brightness can be fixed |
 | Management | A small HTTP control service, multicast DNS discovery, a per-unit name, a status light, reset by the button, "claiming" from Home Assistant |
 | Updates | Signed images over the network into the slot that is not running, on trial, with fallback by itself. From Home Assistant: upload the file, press Install |
 | Motion | Amazon's own detector, fed by the video chip's per-frame analysis; reported to Home Assistant. Proven with replayed data, and seen working with a person walking past |
-| Network | **Wi-Fi** (2.4 GHz, WPA2): networks are stored and changed from Home Assistant, and the test unit has run on Wi-Fi alone since 1 December 2026. Ethernet through the board's test pads and a transformer is for the conversion |
+| Network | **Wi-Fi** (2.4 GHz, WPA2): networks are stored and changed from Home Assistant, and the test unit has run on Wi-Fi alone since 1 December 2026. A camera that knows no network becomes one itself, with a page for giving it a network from a phone (set-up mode, which needs a driver that is not in this repository). Ethernet through the board's test pads and a transformer is for the conversion |
 | Home Assistant | Own integration, tested on a throw-away instance |
 
 The method that gave control, in one paragraph: take the NOR chip off the board, read it, overwrite the public key that the first-stage loader checks with our own, put a bootloader of ours (built from Amazon's published source and signed with our key) into the chip's backup area, write the chip, and refit it. Every software route was tried first and each one ended at a second lock.
@@ -724,7 +725,8 @@ It was settled later with somebody watching the light while one thing at a time 
 
 The end goal is a camera with no wires attached, ever. That needs a way to give the camera a login, and to take it back, without a cable.
 
-- **Hold the button for ten seconds:** the login and the settings are forgotten. The firmware, a stored Wi-Fi network and the SSH key are not touched. A reset must never strand a camera that has no cable.
+- **Hold the button for ten seconds:** the login and the settings are forgotten, and from release 1.5 the stored Wi-Fi networks too; a camera without a cable then restarts in set-up mode (below), where anybody with a phone can give it a network. Before set-up mode existed a reset kept the networks, because without them nothing could have reached the camera again. The firmware and the SSH key are not touched.
+- **Press it five times:** set-up mode with everything kept, for a changed router or password.
 - **An unclaimed camera** pulses its light, says `claimed=0` in its announcement, and accepts a new login for five minutes after a button press.
 - **Home Assistant claims it:** it makes a random login, encrypts it to a key the camera offers, and sends it. Nobody types a password.
 
@@ -915,7 +917,88 @@ Then, with no cable:
 
 One camera, one router, a few hours: that is all this proves.
 
-**What the driver cannot do: be an access point.** It reports the mode as supported, but `wpa_supplicant` fails with "Failed to set beacon parameters", and the module has no such operation in it: it is a client-only build. So a camera that knows no network cannot be reached without a cable. See "Not done".
+**What the driver cannot do: be an access point.** It reports the mode as supported, but `wpa_supplicant` fails with "Failed to set beacon parameters", and the module has no such operation in it: it is a client-only build. So a camera that knows no network could not be reached without a cable. The next section is what was done about that.
+
+## Set-up mode: the camera as its own network
+
+The owner's requirement: a camera handed to somebody else has to be connectable to their network with a phone and nothing else. A fixed hotspot name and password stored in the firmware was ruled out as no answer.
+
+### Two things in the way
+
+| What | Finding |
+|---|---|
+| Amazon's driver `mt_wifi.ko` | A client-only build. Its symbol table has no operation for starting an access point or setting a beacon. Nothing on top of it can change that: not `wpa_supplicant`, not hostapd, not Wi-Fi Direct. Amazon published no source for it (the driver's directory in their kernel tree holds one empty file) |
+| Any other driver | The kernel is built to take only modules signed with Amazon's key (`CONFIG_MODULE_SIG_FORCE`). It also cannot unload a module (`CONFIG_MODULE_UNLOAD` is off) |
+
+### Loading a module of our own
+
+Root can reach the kernel's memory through `/dev/mem` on this processor. `native/apload.c` uses that for one thing:
+
+- It finds the kernel function that judges a module's signature (`mod_verify_sig`) in `/proc/kallsyms`.
+- It checks that the function's first two instructions are exactly the ones this kernel build has. Any other kernel is left alone.
+- It replaces them with "return 0", loads the module, and puts the two instructions back, whatever the kernel answered.
+
+Nothing on the storage changes and a restart undoes everything. A module has to end with the kernel's marker for an appended signature, or the kernel refuses it before that function is asked.
+
+This was shown twice before it was relied on: a copy of Amazon's own module with one bit of its signature changed went from "refused" to "already loaded", and a ten-line module of ours wrote its line into the kernel log.
+
+### The driver that can, and whose it is
+
+MediaTek's own access point driver for this chip (version 4.0.1.3, the package `mt7628-p4rev-120395` of their SDK for Linux 3.10.14) does everything needed inside the driver, WPA2 included, with no hostapd. It builds as a module against Amazon's published kernel source with the camera's own configuration (`/proc/config.gz`), with a current GCC (`tools/apdriver/build.sh`). Every kernel function it needs is one Amazon's module uses as well, plus two that are in the kernel.
+
+Our changes to it (`tools/apdriver/apply_cloudcam.py`):
+
+- **It can never write the flash chip.** Its one write function becomes a line in the kernel log, and the build refuses a module that still refers to a flash write. The driver would write its calibration table back on some paths, and on this camera any write to the NOR chip clears the chip's protection.
+- Warnings are not errors, and the compiler may not merge byte stores into unaligned word stores (the fault that froze the first bootloader build's network code).
+
+**The source is not ours and is not here.** MediaTek gives it to manufacturers under an agreement. Its files call it a confidential, unpublished work. Copies are on the web because other people put them there, not MediaTek. This repository holds our changes and the build, never the source and never the built module, and an image built without the module simply has no set-up mode. On the test camera the module is used; that was the owner's decision for his own cameras, made knowing all of this. Whether you may do the same is for you to judge.
+
+A way with nothing of MediaTek's in it would be the camera reading a Wi-Fi QR code through its own lens. That is not built.
+
+### One driver for each start
+
+Because a module cannot be unloaded, a start has Amazon's driver or MediaTek's, never both. So set-up mode is a kind of start, decided at the top of the Wi-Fi script before either driver is loaded (`native/wifi-init.sh`, `native/setup-init.sh`):
+
+| The start is in set-up mode when | Why |
+|---|---|
+| No network is stored | A camera that was never given one, or one that was reset |
+| The button was pressed five times | A changed router or password; the login and the settings stay |
+| A network given in set-up mode could not be joined | See "A mistyped password" below |
+
+It is never entered just because Wi-Fi is down: somebody nearby could otherwise wait for a router to fail and point the camera elsewhere. A camera on a cable with nothing stored is left as it was.
+
+In set-up mode the camera is a network named like itself (`cloudcam-<last six>`) on channel 1, with the address 192.168.4.1. Android's `dnsmasq`, which is on the camera already, gives addresses to whoever joins and answers every name with the camera's own address. (Its standard input has to be a pipe that stays quiet: it takes orders there, and when the input ends it spins.) The front light shows Amazon's "set me up" pattern.
+
+### The page
+
+`native/setupd.c` serves one page on port 80 (`native/setup-page/index.html`). A phone that joins a network asks for a known address to find out whether it has the internet; every such request is answered with a redirect to the page, and the phone opens it by itself.
+
+The network has no password, because the camera has nowhere to show one, and a fixed one would be a secret that everybody knows. Everything said on it can therefore be heard nearby, so:
+
+- The page works the WPA2 key out from the password itself (the 4096 rounds of PBKDF2 that WPA2 specifies, written out in the page's script, because a browser offers its own only to pages loaded over HTTPS). The password never leaves the phone.
+- The name and the key are sealed to a key the camera offers (TweetNaCl in JavaScript, public domain, served beside the page). It is the same box and the same request as the control service's, and the same program stores it.
+
+That keeps a listener out. It does not keep out somebody who puts up a network of the same name with a page of their own; no set-up over an open network can. That is why set-up mode needs an empty camera or the button, and why it ends by itself: after ten minutes with networks stored, twenty once a phone has joined.
+
+The page's own script is tested by running it outside a browser against the real server (`tools/pi-tests/pi_setup_test.py`): the key it sends for the published WPA2 test vector is the published key.
+
+### A mistyped password
+
+A network given in set-up mode is on trial in the start after it. Joined: the trial is over. Not joined three minutes after `wpa_supplicant` was started: the network is forgotten again and the camera restarts into set-up mode, where the page says what happened. Without that, one typing mistake would leave a camera nobody can reach.
+
+### What was seen
+
+| Test | Result |
+|---|---|
+| The driver alone, for one start | Another computer saw the network (WPA2 in that test) in every scan for 150 s |
+| Set-up mode entered by a flag, and by five button presses | The open network on the air 80 s after the restart; the page server and `dnsmasq` running; fifteen nearby networks listed |
+| A network given (a request written by hand) | Stored, restart, joined, trial over |
+| A network that cannot be joined (every network disabled for that start) | After three minutes: forgotten, back in set-up mode, marked as failed |
+| Nobody comes | A normal start after ten minutes |
+| **The owner, with his phone and the real button** (2 December 2026) | White flash, the blue and green pulse, the network, the page, his network typed in, the camera back on his network and in Home Assistant |
+| The reset's chain (release 1.5), with the network put back afterwards | Networks forgotten; in set-up mode 65 s later |
+
+On the owner's one try the page was slow to open. Two things that fit were changed afterwards: the radio no longer leaves its channel to list networks once a phone has joined, and the page server no longer makes one connection wait for another. It has not been tried again.
 
 ## Motion
 
@@ -1047,7 +1130,9 @@ These are the rules the project ran on. Each one has a reason that was learned t
 
 ### Not done
 
-- **A first network without a cable.** Amazon's Wi-Fi driver cannot be an access point (see "On the air"), so there is no set-up hotspot. A camera gets its first network over the cable during the conversion, and a new one from Home Assistant while the old one still works. A camera handed to somebody else cannot be put on their network yet. Being worked on.
+- **Set-up mode without MediaTek's driver.** The camera becomes its own network only with a driver whose source is not ours to give (see "Set-up mode"). A way with nothing of theirs in it, such as reading a Wi-Fi QR code through the lens, is not built.
+- **Set-up mode beyond one try.** One camera, one Android phone, once. No iPhone has tried it, and the page was slow to open that once.
+- **A real reset on a camera without a cable.** From release 1.5 a reset forgets the networks too and the camera comes back in set-up mode. That chain was run on the camera with the network put back by hand, not with a finger on the button and a new claim after it.
 - **Wi-Fi beyond one network.** One camera, one router, a few hours on Wi-Fi alone.
 - **A way in over a phone's hotspot.** A hotspot can be stored as a second network, and the camera will join it when the main network is gone. But there is no page on the camera for a phone to give it a new network with; today that still needs Home Assistant to reach the camera. A small set-up page, opened for a few minutes by the button, is the planned answer. An access point of the camera's own is unlikely (the driver seems to lack it; a 15-second test exists and was not run).
 - **Digital zoom, pan and tilt.** The video chip's controls for them exist and do nothing: the dewarp object in Amazon's configuration of the chip has its pan-tilt-zoom mode off. See [later additions](#later-additions).

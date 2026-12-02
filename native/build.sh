@@ -47,6 +47,10 @@ mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o otad 
 mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o wifid wifid.c
 # watchd: static, glibc. The camera looks after itself: network, control service, picture, logs.
 mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o watchd watchd.c
+# apload: static, glibc. Loads the access point driver for set-up mode (see its header).
+mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o apload apload.c
+# setupd: static, glibc. The set-up page's web server (with TweetNaCl, as speakd).
+mipsel-linux-gnu-gcc -static -Os -Wall -Wno-format-zero-length -Wno-unused-function -U_TIME_BITS -U_FILE_OFFSET_BITS -o setupd setupd.c third-party/tweetnacl/tweetnacl.c
 # mempeek: static, glibc. A bench tool: reads the processor's registers (pin functions, GPIO).
 mipsel-linux-gnu-gcc -static -Os -Wall -U_TIME_BITS -U_FILE_OFFSET_BITS -o mempeek mempeek.c
 # v4l2ctl: static, glibc. A bench tool: lists and sets the video chip's picture controls.

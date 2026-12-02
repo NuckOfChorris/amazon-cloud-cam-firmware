@@ -616,6 +616,36 @@ out:
 }
 
 /* A directory of ours inside one of ours: made if missing, never followed. */
+/* A reset by the button forgets the networks too: the script keyd runs after
+ * a reset (native/restart-services.sh, root) leaves a file "forget-all" in
+ * our directory. Everything goes, whatever the rules for "remove" say: the
+ * person holding the button is at the camera, and a camera without a
+ * network starts as a network of its own (set-up mode). */
+static void forget_all_if_asked(void)
+{
+	char path[300];
+	struct stat st;
+
+	snprintf(path, sizeof(path), "%s/forget-all", wifi_dir);
+	if (lstat(path, &st) < 0)
+		return;
+	unlink(path);
+	if (!S_ISREG(st.st_mode) || st.st_uid != geteuid())
+		return;
+	seq++;
+	memset(nets, 0, sizeof(nets));
+	count = 0;
+	country[0] = 0;
+	if (save() < 0)
+		say("the list could not be written without its networks");
+	else
+		say("reset: all networks forgotten");
+	write_status();
+	apply(0);
+	if (look())
+		write_status();
+}
+
 static int own_dir(const char *path, mode_t mode, uid_t owner, gid_t group)
 {
 	struct stat st;
@@ -674,15 +704,33 @@ int main(int argc, char **argv)
 	}
 	if (unlink(request_file) < 0 && errno != ENOENT)
 		rmdir(request_file);
-	if (load()) {
+	{
+		int loaded = load(), forgot = 0;
+
+		/* A network given in set-up mode that could not be joined is
+		 * forgotten again: the Wi-Fi script (native/wifi-init.sh) leaves a
+		 * file "forget-newest" in our directory before it restarts the
+		 * camera into set-up mode, and this is the start after that. The
+		 * newest entry is the first. */
+		snprintf(path, sizeof(path), "%s/forget-newest", wifi_dir);
+		if (lstat(path, &st) == 0) {
+			if (S_ISREG(st.st_mode) && st.st_uid == geteuid() && count > 0) {
+				memmove(nets, nets + 1, (count - 1) * sizeof(nets[0]));
+				memset(&nets[--count], 0, sizeof(nets[0]));
+				forgot = 1;
+				fprintf(stderr, "wifid: the network given in set-up mode could not be joined: forgotten again\n");
+			}
+			unlink(path);
+		}
 		/* our list is what counts: wpa_supplicant's file is made from it again */
-		if (save() < 0)
+		if ((loaded || forgot) && save() < 0)
 			fprintf(stderr, "wifid: the files could not be written again from the list\n");
 	}
 	fprintf(stderr, "wifid: %d network(s) stored\n", count);
 	look();
 	write_status();
 	for (;;) {
+		forget_all_if_asked();
 		handle();
 		if (++tick >= LOOK_EVERY_S) {
 			tick = 0;

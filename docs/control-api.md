@@ -1,6 +1,6 @@
 # Network interfaces of the firmware
 
-This page describes what a converted camera offers on the network, as implemented in firmware release 1.3 (control service API level 13):
+This page describes what a converted camera offers on the network, as implemented in firmware release 1.5 (control service API level 13):
 
 - the **control service**, a small HTTP service on TCP port 8555 (`native/speakd.c`);
 - the **announcement** by multicast DNS (`native/mdnsd.c`);
@@ -23,6 +23,7 @@ The Home Assistant integration that uses all of this is in a separate repository
 - [Sounds](#sounds)
 - [Looking after itself](#looking-after-itself)
 - [Maintenance access](#maintenance-access)
+- [Set-up mode](#set-up-mode)
 - [Announcement by multicast DNS](#announcement-by-multicast-dns)
 - [RTSP stream](#rtsp-stream)
 - [Firmware updates over the network](#firmware-updates-over-the-network)
@@ -208,12 +209,13 @@ A camera with no login stored is **unclaimed**. It takes a new login over the ne
 | Action | Effect |
 |---|---|
 | Held for 2 s | The front light starts flashing white: keep holding |
-| Held for 10 s | **Reset.** The login and the settings (speaker volume, microphone volume, night vision, status light, infrared settings) are forgotten. The camera is unclaimed and open to a claim for five minutes |
+| Held for 10 s | **Reset.** The login and the settings (speaker volume, microphone volume, night vision, status light, infrared settings) are forgotten, and from release 1.5 the stored Wi-Fi networks too. The camera is unclaimed and open to a claim for five minutes; one without a cable restarts in set-up mode |
 | Pressed briefly, camera unclaimed | Open to a claim for five minutes from now |
 | Pressed briefly, any camera | For five minutes the updater accepts a signed image older than the one running, which it refuses otherwise |
 | Pressed briefly three times within 3 s | Maintenance access (the SSH server) runs for one hour, whatever its setting says. The light flashes white for three seconds |
+| Pressed briefly five times within 5 s | **Set-up mode** (release 1.4 on): the camera restarts as a Wi-Fi network of its own. The login and the settings stay. The light flashes white for three seconds |
 
-A reset does not touch the firmware, a stored Wi-Fi network, the SSH key, the SSH host key, or the two internal echo canceller switches.
+A reset does not touch the firmware, the SSH key, the SSH host key, or the two internal echo canceller switches. Up to release 1.4 it kept the stored Wi-Fi networks as well.
 
 ### `GET /claim`
 
@@ -442,6 +444,23 @@ remove
 - On the camera the files are in `/data/bench/wifi`, a directory of root's: `networks` (the helper's own list), `wpa.conf` (made from it, read by `wpa_supplicant` through its group), and `sockets` (the one place that belongs to the Wi-Fi user).
 
 **State of testing:** tested with stand-ins for the radio (62 checks) and, since 1 December 2026, on the air: the test camera joined a WPA2 network stored from Home Assistant and has run on Wi-Fi alone since. One network and one router so far. See [writeup.md](writeup.md#what-is-not-done-not-tested-or-known-to-be-weak).
+
+## Set-up mode
+
+From release 1.4, and only in an image that holds the access point driver (see the write-up). A start in which the camera does not join a network but is one.
+
+| | |
+|---|---|
+| When | No network is stored; or the button was pressed five times; or a network given in set-up mode could not be joined within three minutes (it is then forgotten again). A camera with an address on its cable and no stored network stays as it is |
+| The network | Named like the camera (`cloudcam-<last six>`), no password, channel 1. The camera is 192.168.4.1 and gives out addresses; every name asked for is answered with its own address |
+| `GET /` on port 80 | The page (`native/setup-page/index.html`), and `/nacl.js` beside it. Any other path or host is answered with a redirect to the page, which is what makes a phone open it |
+| `GET /state` | `{"name": "cloudcam-<last six>", "key": "<64 hex>", "seq": 0, "result": "", "stored": 0, "max": 4, "reason": "none", "networks": [{"ssid": "<hex>", "signal": 86, "usable": true}]}`. `key` is the public key for the request below; `reason` is `none`, `asked` (the button) or `failed` (the last network given could not be joined); `networks` is what the radio heard before a phone joined, strongest first; `usable` says whether it is a kind the camera can join (WPA or WPA2 with a password) |
+| `POST /wifi` | A new network, sealed exactly as for the control service's `POST /wifi`: three lines of hexadecimal (the sender's public key, a nonce, the box) around `add`, the `seq` from `/state`, the name in hexadecimal and the 64-digit WPA2 key, one to a line. 202: stored by the camera a moment later; ask `/state` until `seq` changes. No login: a camera in set-up mode has none that the person in front of it knows, and adding a network is all that can be done here |
+| After a network is given | The camera restarts and joins it. If it cannot within three minutes, the network is forgotten and the camera is back in set-up mode with `reason` = `failed` |
+| How it ends otherwise | With networks stored, after ten minutes (twenty once a phone has joined) the camera restarts normally. With none it stays |
+| The light | Blue and green, slow pulse, as for an unclaimed camera |
+
+The stream and the control service are not the point of this mode; the camera is on no network but its own.
 
 ## Announcement by multicast DNS
 

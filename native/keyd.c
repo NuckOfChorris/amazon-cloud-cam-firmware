@@ -20,10 +20,14 @@
  *                                 among them) are forgotten. The
  *                                 camera
  *                                 is unclaimed, and open to a claim for
- *                                 five minutes. Nothing else is touched:
- *                                 not the firmware, not the stored Wi-Fi
- *                                 network, not the key for remote
- *                                 administration.
+ *                                 five minutes. The stored Wi-Fi networks
+ *                                 are forgotten too (from release 1.5; the
+ *                                 restart script tells wifid), and a
+ *                                 camera without a cable then restarts as
+ *                                 a network of its own: set-up mode. This
+ *                                 is the step before a camera is given to
+ *                                 somebody else. Not touched: the firmware
+ *                                 and the key for remote administration.
  *   Button pressed briefly,       the camera is open to a claim for five
  *   camera unclaimed              minutes from now
  *   Button pressed briefly,       nothing
@@ -33,6 +37,15 @@
  *   seconds                       whatever the setting "ssh" says. The
  *                                 light flashes white for three seconds.
  *                                 (native/ssh-init.sh starts and ends it.)
+ *   Button pressed briefly,       SET-UP MODE: the camera restarts as a
+ *   five times within five        Wi-Fi network of its own, with a page for
+ *   seconds                       giving it a network (native/setup-init.sh).
+ *                                 For a changed router or password; the
+ *                                 login and the settings stay. The light
+ *                                 flashes white for three seconds. (The
+ *                                 third press of the five switches
+ *                                 maintenance access on; the fifth takes
+ *                                 that back.)
  *
  * Every brief press also says "somebody is at the camera": for five minutes
  * the updater accepts a signed image that is older than the one running
@@ -56,6 +69,10 @@
  *   pressed     exists for five minutes after a brief press
  *   ssh         exists for an hour after three brief presses
  *   ack         exists for three seconds after them (the light flashes)
+ *   setup       exists from five brief presses on, until the restart they
+ *               ask for (the Wi-Fi script, native/wifi-init.sh, sees it
+ *               within five seconds and restarts the camera into set-up
+ *               mode)
  *
  * The button is the kernel's input device "pie-buttons": key events, 1 for
  * down and 0 for up. Static, glibc (32-bit time: the kernel's event
@@ -80,6 +97,7 @@
 #define PRESSED_MS 300000	/* how long a brief press counts as "somebody is here" */
 #define TRIPLE_MS 3000		/* three brief presses within this: maintenance access */
 #define SSH_MS 3600000		/* for this long */
+#define FIVE_MS 5000		/* five brief presses within this: set-up mode */
 #define ACK_MS 3000		/* and the light says so for this long */
 #define USER_MAX 32
 
@@ -91,6 +109,9 @@ static long window_ms = WINDOW_MS;
 static long pressed_ms = PRESSED_MS, ssh_ms = SSH_MS;
 static long long pressed_until = -1, ssh_until = -1, ack_until = -1;
 static long long presses[3] = { -1, -1, -1 };	/* when the last three brief presses ended */
+static long long five[5] = { -1, -1, -1, -1, -1 };	/* and the last five */
+static long long ssh_before = -1;	/* what ssh_until was before the last three presses set it */
+static long five_ms = FIVE_MS;
 
 /* The settings a reset forgets. The echo canceller's two switches are not
  * the owner's settings and stay. */
@@ -155,8 +176,24 @@ static void brief_press(long long now)
 	presses[0] = presses[1];
 	presses[1] = presses[2];
 	presses[2] = now;
+	memmove(five, five + 1, 4 * sizeof(five[0]));
+	five[4] = now;
+	if (five[0] >= 0 && now - five[0] <= five_ms) {
+		/* five: set-up mode. The third of them switched maintenance access
+		 * on, which was not what was asked for. */
+		memset(five, 0xff, sizeof(five));
+		presses[0] = presses[1] = presses[2] = -1;
+		ssh_until = ssh_before;
+		flag("ssh", ssh_until >= 0);
+		ack_until = now + ACK_MS;
+		flag("ack", 1);
+		flag("setup", 1);
+		fprintf(stderr, "keyd: five presses: set-up mode is asked for\n");
+		return;
+	}
 	if (presses[0] >= 0 && now - presses[0] <= TRIPLE_MS) {
 		presses[0] = presses[1] = presses[2] = -1;
+		ssh_before = ssh_until;
 		ssh_until = now + ssh_ms;
 		ack_until = now + ACK_MS;
 		flag("ssh", 1);
@@ -183,11 +220,14 @@ static void expire(long long now)
 	}
 }
 
-static void restart_services(void)
+/* The script is told what happened ($KEYD_EVENT: "reset" or "claim"): after
+ * a reset it also has the stored networks forgotten. */
+static void restart_services(const char *event)
 {
 	pid_t pid = fork();
 
 	if (pid == 0) {
+		setenv("KEYD_EVENT", event, 1);
 		execl("/system/bin/sh", "sh", "-c", restart_command, (char *)NULL);
 		execl("/bin/sh", "sh", "-c", restart_command, (char *)NULL);
 		_exit(127);
@@ -213,7 +253,7 @@ static void reset(long long now)
 	sync();
 	fprintf(stderr, "keyd: RESET by the button: login and settings forgotten; open to a claim for %ld s\n",
 		window_ms / 1000);
-	restart_services();
+	restart_services("reset");
 }
 
 /* "user:32 hex digits" and a line end, nothing else; 0 when it is that. */
@@ -285,7 +325,7 @@ static void look_at_request(long long now)
 	flag("unclaimed", 0);
 	close_window();
 	fprintf(stderr, "keyd: CLAIMED: a login was installed; starting the services again\n");
-	restart_services();
+	restart_services("claim");
 }
 
 int main(int argc, char **argv)
@@ -321,6 +361,7 @@ int main(int argc, char **argv)
 	flag("pressed", 0);
 	flag("ssh", 0);
 	flag("ack", 0);
+	flag("setup", 0);
 	unlink(request_file);
 	unclaimed = !have_login();
 	flag("unclaimed", unclaimed);

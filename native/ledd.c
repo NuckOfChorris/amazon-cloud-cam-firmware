@@ -19,7 +19,11 @@
  *   flashing            video chip, the stream program is not running, or the
  *                       camera has no address on any network
  *   blue and green,     unclaimed: the camera has no login and waits to be
- *   slow pulse          given one (Amazon's own "set me up" pattern)
+ *   slow pulse          given one (Amazon's own "set me up" pattern). The
+ *                       same in set-up mode, when the camera is a Wi-Fi
+ *                       network of its own and waits to be given one
+ *                       (native/setup-init.sh; the file /tmp/wifid/setup-mode,
+ *                       or the one named by $LEDD_SETUP_FILE in tests)
  *   white, quick        "identify": asked for from the control service, ten
  *   flashing            seconds, to tell one camera from another. Also while
  *                       the button has been held for two seconds or more:
@@ -81,6 +85,7 @@ enum mode { STARTING, OFF, IN_USE, FAULT, IDENTIFY, UNCLAIMED, PRIVACY, LAMP };
 static const char *const mode_names[] = { "starting", "off", "stream in use", "fault", "identify", "unclaimed",
 					  "privacy", "lamp" };
 static const char *keyd_dir = "/tmp/keyd";
+static const char *setup_file = "/tmp/wifid/setup-mode";
 
 static int keyd_flag(const char *name)
 {
@@ -242,6 +247,8 @@ int main(int argc, char **argv)
 		pattern_file = argv[4];
 	if (argc > 5 && strlen(argv[5]) < 200)
 		keyd_dir = argv[5];
+	if (getenv("LEDD_SETUP_FILE"))
+		setup_file = getenv("LEDD_SETUP_FILE");
 	snprintf(identify, sizeof(identify), "%s", state_file);
 	slash = strrchr(identify, '/');
 	snprintf(slash ? slash + 1 : identify, 10, "identify");
@@ -279,6 +286,8 @@ int main(int argc, char **argv)
 		id_age = age_of(identify);
 		if ((id_age >= 0 && id_age < IDENTIFY_S) || keyd_flag("holding") || keyd_flag("ack"))
 			want = IDENTIFY;
+		else if (access(setup_file, F_OK) == 0)
+			want = UNCLAIMED;
 		else if (well)
 			want = keyd_flag("unclaimed") ? UNCLAIMED : private ? PRIVACY : lamp ? LAMP :
 			       clients > 0 && wanted ? IN_USE : OFF;

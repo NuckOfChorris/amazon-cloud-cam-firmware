@@ -4,7 +4,7 @@
 # /tmp/test-*.out. (A script, because a "pkill -f" typed into an ssh command
 # line also finds that command line.)
 #
-#   run_all_tests.sh [update|slotctl|ledd|mdns|claim|wifi|settings|clips|watchd|second|sound|speakd ...]   (none: all)
+#   run_all_tests.sh [update|slotctl|ledd|mdns|claim|wifi|settings|clips|watchd|second|sound|speakd|setup ...]   (none: all)
 cd ~/cloud-cam/native || exit 1
 G="gcc -O2 -g -Wall -Wextra -fsanitize=undefined -fno-sanitize-recover=undefined -fstack-protector-all -D_FORTIFY_SOURCE=3"
 {
@@ -18,7 +18,9 @@ G="gcc -O2 -g -Wall -Wextra -fsanitize=undefined -fno-sanitize-recover=undefined
 	$G -Wno-format-zero-length -o /tmp/rtspserve-host rtspserve.c &&
 	$G -o /tmp/spkbus-host spkbus.c &&
 	$G -o /tmp/wifid-host wifid.c &&
-	$G -o /tmp/watchd-host watchd.c
+	$G -o /tmp/watchd-host watchd.c &&
+	$G -Wno-unused-function -c -o /tmp/setupd.o setupd.c &&
+	gcc -fsanitize=undefined -o /tmp/setupd-host /tmp/setupd.o /tmp/tweetnacl.o
 } > /tmp/test-build.out 2>&1 || { echo "BUILD FAILED"; cat /tmp/test-build.out; exit 1; }
 [ -s /tmp/test-build.out ] && { echo "build warnings:"; cat /tmp/test-build.out; }
 stop_all() {
@@ -29,7 +31,7 @@ verdict() {
 	grep '^FAIL' /tmp/test-$1.out | cut -c1-400
 }
 cd ~/cloud-cam/rtsptest || exit 1
-WANT=${*:-update slotctl ledd mdns claim wifi settings clips watchd second sound speakd}
+WANT=${*:-update slotctl ledd mdns claim wifi settings clips watchd second sound speakd setup}
 for t in $WANT; do
 	stop_all 2> /dev/null
 	case $t in
@@ -42,6 +44,7 @@ for t in $WANT; do
 	settings) timeout 200 python3 pi_settings_test.py > /tmp/test-settings.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-settings.out; verdict settings ;;
 	clips)   timeout 300 python3 pi_clips_test.py > /tmp/test-clips.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-clips.out; verdict clips ;;
 	watchd)  timeout 600 python3 pi_watchd_test.py > /tmp/test-watchd.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-watchd.out; verdict watchd ;;
+	setup)   pkill -x setupd-host; timeout 900 python3 pi_setup_test.py > /tmp/test-setup.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-setup.out; verdict setup ;;
 	second)  timeout 300 python3 pi_second_test.py > /tmp/test-second.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-second.out; verdict second ;;
 	sound)   timeout 300 python3 pi_sound_test.py > /tmp/test-sound.out 2>&1 < /dev/null; echo "exit $?" >> /tmp/test-sound.out; verdict sound ;;
 	speakd)  timeout 200 bash pi_speakd_test.sh > /tmp/test-speakd.out 2>&1 < /dev/null; echo "speakd: output of $(wc -l < /tmp/test-speakd.out) lines in /tmp/test-speakd.out (read it)" ;;

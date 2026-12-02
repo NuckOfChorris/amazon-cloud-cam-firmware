@@ -24,10 +24,86 @@ D=/data/bench/wifi
 W="/system/bin/wpa_cli -p $D/sockets -i wlan0"
 say() { log -t benchwifi "$*"; }
 
-if [ ! -s $D/wpa.conf ]; then
-	say "no $D/wpa.conf: Wi-Fi stays off"
-	exit 0
+# Five presses of the button ask for set-up mode: keyd (native/keyd.c) leaves
+# a mark, and whichever loop of this script is running acts on it.
+button() {
+	if [ -e /tmp/keyd/setup ]; then
+		say "the button asked for set-up mode: restarting into it"
+		echo asked > $D/setup-next
+		sync
+		reboot
+		sleep 60
+	fi
+}
+
+# ---- What kind of start is this? ----
+# Normal: a network is stored, and the camera joins it (the rest of this
+# script). Set-up mode (native/setup-init.sh): the camera is a network of
+# its own with a page for giving it one. That takes another driver, and a
+# start has one driver or the other, so it is decided here, before either is
+# loaded. Set-up mode it is when no network is stored, or when the file
+# setup-next says so: "asked" (the button, above) or "failed" (a network
+# given in set-up mode could not be joined, see "trial" below).
+SETUP=
+if [ -e $D/setup-next ]; then
+	SETUP=asked
+	grep -q "^failed" $D/setup-next && SETUP=failed
+	rm -f $D/setup-next
+	sync
+elif [ ! -s $D/wpa.conf ]; then
+	SETUP=none
 fi
+if [ -n "$SETUP" ] && [ ! -s /bench/mt7628.ko ]; then
+	say "set-up mode is not in this image"
+	SETUP=
+	if [ ! -s $D/wpa.conf ]; then
+		say "no $D/wpa.conf: Wi-Fi stays off"
+		exit 0
+	fi
+fi
+if [ "$SETUP" = none ]; then
+	# A camera on a cable that was never given a Wi-Fi network needs no
+	# network of its own: it can be given one over the cable (and the button
+	# still asks for set-up mode).
+	n=0
+	while [ $n -lt 20 ]; do
+		ip -4 addr show lan0 2> /dev/null | grep "inet " | grep -v "inet 169\.254\." | grep -q "inet " && break
+		sleep 2
+		n=$((n + 2))
+	done
+	if [ $n -lt 20 ]; then
+		say "no Wi-Fi network is stored and the cable has an address: Wi-Fi stays off"
+		while true; do
+			sleep 5
+			button
+		done
+	fi
+fi
+[ -n "$SETUP" ] && exec /system/bin/sh /bench/setup.sh $SETUP
+
+# A network given in set-up mode is on trial in the start after it
+# (native/wifi-apply.sh leaves the file setup-trial). Joined: the trial is
+# over. Not joined three minutes after wpa_supplicant was started: the
+# network is forgotten again (wifid does that at the next start, told by the
+# file forget-newest) and the camera goes back to set-up mode, where the page
+# says so. Otherwise a mistyped password would leave a camera that nobody
+# can reach.
+trial() {
+	[ -e $D/setup-trial ] || return
+	if $W status 2> /dev/null | grep -q "^wpa_state=COMPLETED" && ip -4 addr show wlan0 2> /dev/null | grep -q "inet "; then
+		rm -f $D/setup-trial
+		sync
+		say "the network given in set-up mode works"
+	elif [ $n -ge 180 ]; then
+		say "the network given in set-up mode could not be joined in $n s: forgetting it, back to set-up mode"
+		rm -f $D/setup-trial
+		echo failed > $D/setup-next
+		touch $D/forget-newest
+		sync
+		reboot
+		sleep 60
+	fi
+}
 
 # The kernel restarts the camera on any driver fault (panic_on_oops), and
 # this runs at every start. So the attempts that did not get through are
@@ -70,9 +146,11 @@ fi
 # line added, laid over the original. Nothing on the eMMC changes. The
 # address is this unit's own Wi-Fi address, the twelve digits `ident id`
 # gives.
-P=/system/etc/Wireless/RT2860
+# (R, not P: P is the pause before the driver is loaded. Releases 1.1 to 1.3
+# used P for both, and the pause was no pause.)
+R=/system/etc/Wireless/RT2860
 profile() {
-	grep -q "^MacAddress=" $P/RT2860.dat 2> /dev/null && return 0	# laid over already
+	grep -q "^MacAddress=" $R/RT2860.dat 2> /dev/null && return 0	# laid over already
 	ID=$(/bench/ident id)
 	M="${ID:0:2}:${ID:2:2}:${ID:4:2}:${ID:6:2}:${ID:8:2}:${ID:10:2}"
 	if [ ${#ID} != 12 ] || [ ${#M} != 17 ]; then
@@ -81,15 +159,15 @@ profile() {
 	fi
 	mkdir -p /tmp/wifid
 	rm -rf /tmp/wifid/profile
-	mkdir /tmp/wifid/profile && cp $P/* /tmp/wifid/profile/ || return 1
+	mkdir /tmp/wifid/profile && cp $R/* /tmp/wifid/profile/ || return 1
 	{
 		echo
 		echo "MacAddress=$M"
 	} >> /tmp/wifid/profile/RT2860.dat
 	chmod 755 /tmp/wifid/profile
 	chmod 644 /tmp/wifid/profile/*
-	mount -o bind /tmp/wifid/profile $P || return 1
-	grep -q "^MacAddress=" $P/RT2860.dat
+	mount -o bind /tmp/wifid/profile $R || return 1
+	grep -q "^MacAddress=" $R/RT2860.dat
 }
 if profile; then
 	# a driver that was up before this (loaded by hand, or an older start)
@@ -107,6 +185,14 @@ fi
 echo 1 > /proc/sys/net/ipv4/conf/all/arp_ignore
 echo 2 > /proc/sys/net/ipv4/conf/all/arp_announce
 
+
+# never two drivers for one radio in one start (the kernel cannot unload one)
+if grep -q "^mt7628 " /proc/modules; then
+	say "the access point driver is loaded in this start: restarting for Wi-Fi"
+	sync
+	reboot
+	sleep 60
+fi
 if [ ! -d /sys/class/net/wlan0 ]; then
 	if [ $c -lt 9 ]; then
 		echo $((c + 1)) > $D/load-tries
@@ -194,6 +280,8 @@ supplicant
 		sleep 5
 		n=$((n + 5))
 		by_source
+		button
+		trial
 		[ $((n % 20)) = 0 ] || continue
 		[ $n = 60 ] && rm -f $D/load-tries
 		if ! $W ping 2> /dev/null | grep -q PONG; then

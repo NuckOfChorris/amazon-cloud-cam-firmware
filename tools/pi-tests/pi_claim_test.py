@@ -61,6 +61,7 @@ os.chmod(os.path.join(T, "fake-speak"), 0o755)
 restart = os.path.join(T, "restart.sh")
 open(restart, "w").write(f"""#!/bin/sh
 echo restart >> {T}/restarts
+echo "$KEYD_EVENT" >> {T}/events
 pkill -f "speakd-host {PORT} " 2>/dev/null
 sleep 0.5
 {SPEAKD} {PORT} {pwfile} 0 {T}/fake-speak {T}/settings {T}/unit.info 18554 {T}/state/stream {T}/own 2>> {T}/speakd.log &
@@ -216,6 +217,17 @@ try:
           not wait(lambda: not flag("ssh"), 2 * WINDOW_S - 8) and wait(lambda: not flag("ssh"), 8))
     check("  the login was not touched by any of this", client("login", BASE, "hass", NEW_PW)[0] == 200)
     wait(lambda: not flag("pressed"), WINDOW_S + 2)
+    # ---- five presses (set-up mode)
+    for _ in range(5):
+        key(1); time.sleep(0.15); key(0); time.sleep(0.25)
+    check("five presses within five seconds: 'setup' and 'ack' appear", wait(lambda: flag("setup") and flag("ack"), 1))
+    check("  the maintenance access that the third of them switched on is taken back", not flag("ssh"))
+    wait(lambda: not flag("pressed") and not flag("ack"), WINDOW_S + 4)
+    check("  'setup' stays (until the restart it asks for)", flag("setup"))
+    check("  the login was not touched", client("login", BASE, "hass", NEW_PW)[0] == 200)
+    events = open(os.path.join(T, "events")).read().split()
+    check("the restart script was told what happened each time: a reset or a claim, nothing else",
+          "reset" in events and "claim" in events and set(events) == {"reset", "claim"}, str(events))
     key(1); time.sleep(2.6); key(0)
     check("a hold of two and a half seconds is not a brief press", not wait(lambda: flag("pressed"), 0.8))
     check("keyd still running", keyd.poll() is None)

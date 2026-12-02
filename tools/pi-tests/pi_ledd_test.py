@@ -70,7 +70,8 @@ def wait_for(want, seconds):
 
 threading.Thread(target=writer, daemon=True).start()
 log = open(os.path.join(d, "ledd.log"), "w")
-proc = subprocess.Popen([binary, state, settings, leds, pattern], stderr=log)
+setup_file = os.path.join(d, "setup-mode")
+proc = subprocess.Popen([binary, state, settings, leds, pattern], stderr=log, env=dict(os.environ, LEDD_SETUP_FILE=setup_file))
 try:
     time.sleep(3)
     check("no state yet: the light is left as the bootloader set it", light() == ("untouched",) * 4, str(light()))
@@ -105,6 +106,15 @@ try:
 
     content["text"] = "clients=0\nvideo=1\n"
     check("viewers gone: dark", wait_for(("0", "0", "0", "0"), 4), str(light()))
+
+    # set-up mode (native/setup-init.sh leaves a file): Amazon's "set me up" program
+    open(setup_file, "w").write("asked\n")
+    end = time.time() + 4
+    while time.time() < end and light()[0] != "2":
+        time.sleep(0.1)
+    check("set-up mode: the 'set me up' program runs", light()[0] == "2", str(light()))
+    os.remove(setup_file)
+    check("set-up mode over: dark again", wait_for(("0", "0", "0", "0"), 4), str(light()))
 
     # the lamp and privacy (settings "light", "light-colour", "privacy")
     def setting(name, value):

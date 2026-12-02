@@ -15,6 +15,19 @@ D=/data/bench/wifi
 W="/system/bin/wpa_cli -p $D/sockets -i wlan0"
 case "$1" in
 on)
+	# In set-up mode (native/setup-init.sh) the radio has the access point
+	# driver, and joining a network takes a start with the other one. The
+	# new network is on trial in that start (see "trial" in wifi-init.sh).
+	# Three seconds first: the page that sent it reads the answer.
+	if [ -e /tmp/wifid/setup-mode ]; then
+		log -t benchwifi "a network was stored in set-up mode: restarting to join it"
+		echo trial > $D/setup-trial
+		rm -f $D/setup-next
+		sync
+		sleep 3
+		reboot
+		exit 0
+	fi
 	if [ -d /sys/class/net/wlan0 ] && $W ping 2> /dev/null | grep -q PONG; then
 		log -t benchwifi "the list of networks changed: wpa_supplicant reads it again"
 		if $W reconfigure 2> /dev/null | grep -q OK; then
@@ -39,6 +52,10 @@ off)
 	/system/bin/stop benchwifi
 	$W terminate > /dev/null 2>&1
 	[ -d /sys/class/net/wlan0 ] && ip link set wlan0 down
+	# The Wi-Fi script decides what a camera without a network does now: with
+	# an address on the cable, nothing; without, it restarts into set-up mode.
+	sleep 1
+	/system/bin/start benchwifi
 	;;
 *)
 	exit 1

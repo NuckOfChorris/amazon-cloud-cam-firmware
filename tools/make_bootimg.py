@@ -255,7 +255,7 @@ src_path, out_path = argv[:2]
 # must start with "bench" (the bootloader starts no other) and the number in
 # it must count upwards (the updater refuses a lower one unless the button
 # was pressed): 1.0 is "bench100", 1.12 is "bench112", 2.0 is "bench200".
-VERSION = (1, 3)
+VERSION = (1, 5)
 assert VERSION[0] >= 1 and 0 <= VERSION[1] < 100
 SUFFIX = b"x" if trial_fail else b"w" if no_watchdogd else b""      # test images, never installed for good
 RELEASE = b"%d.%d" % VERSION + SUFFIX
@@ -678,6 +678,28 @@ service benchguard /system/bin/sh /bench/guard.sh
         edit("fstab.mt7628", "wait,slotselect,verify", "wait,verify")
         for prog in ("speak", "speakd", "spkbus", "mdnsd", "ledd", "keyd", "slotctl", "otad", "wifid", "watchd"):
             add("bench/" + prog, open(os.path.join(wifi_dir, prog), "rb").read(), 0o100755, template_file)
+        # Set-up mode (native/setup-init.sh, from release 1.4): the camera as a
+        # Wi-Fi network of its own, with a page for giving it a network. The
+        # driver for that, mt7628.ko, is MediaTek's access point driver built
+        # by tools/apdriver/build.sh. It is theirs and is not in the
+        # repository: an image built without it has no set-up mode (the Wi-Fi
+        # script checks for the file) and this program says so.
+        add("bench/setup.sh", open(os.path.join(wifi_dir, "setup-init.sh"), "rb").read().replace(b"\r\n", b"\n"),
+            0o100755, template_file)
+        for prog in ("apload", "setupd"):
+            add("bench/" + prog, open(os.path.join(wifi_dir, prog), "rb").read(), 0o100755, template_file)
+        add("bench/setup-page", b"", 0o040755, template_dir)
+        add("bench/setup-page/index.html", open(os.path.join(wifi_dir, "setup-page", "index.html"), "rb").read().replace(b"\r\n", b"\n"),
+            0o100644, template_file)
+        add("bench/setup-page/nacl.js", open(os.path.join(wifi_dir, "setup-page", "nacl.js"), "rb").read(), 0o100644, template_file)
+        driver = os.path.join(wifi_dir, "mt7628.ko")
+        if os.path.exists(driver):
+            blob = open(driver, "rb").read()
+            if not blob.startswith(b"\x7fELF") or not blob.endswith(b"~Module signature appended~\n"):
+                sys.exit("STOP: mt7628.ko is not a module with the kernel's marker at its end")
+            add("bench/mt7628.ko", blob, 0o100644, template_file)
+        else:
+            print("NOTE: no mt7628.ko in %s: THIS IMAGE HAS NO SET-UP MODE" % wifi_dir)
         add("bench/home", b"", 0o040755, template_dir)
         add("bench/home/.ssh", b"", 0o040700, template_dir)
         key = open(os.path.join(wifi_dir, "authorized_keys"), "rb").read().replace(b"\r\n", b"\n")

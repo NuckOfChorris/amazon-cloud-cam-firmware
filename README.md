@@ -24,7 +24,7 @@ This repository is everything that was written to bring one back as a **local-on
 | Management | A small HTTP control service; found on the network by name (multicast DNS); a status light; reset by the camera's button |
 | Home Assistant | A separate integration, [amazon-cloud-cam-integration](https://github.com/NuckOfChorris/amazon-cloud-cam-integration): discovery, one device with camera, speaker, motion, settings, firmware update |
 | Firmware updates | Signed images over the network into a spare slot, started on trial, confirmed when the camera works, and undone by the camera itself when it does not |
-| Wi-Fi | Up to four stored networks, added and removed from Home Assistant without a cable |
+| Wi-Fi | Up to four stored networks, added and removed from Home Assistant without a cable. **Set-up mode:** a camera that knows no network (or whose button is pressed five times) becomes a Wi-Fi network of its own with a page for giving it one, from any phone. That needs a driver this repository cannot give you; see below |
 
 ## How far it is tested
 
@@ -33,11 +33,13 @@ Everything was done on **one camera**, over twelve days in November 2026.
 | | |
 |---|---|
 | Tested on the camera | The boot chain, the stream with sound, the speaker and two-way talk, night vision, the second stream, the control service, discovery, the Home Assistant integration (on a test instance), the two-slot bootloader with fallback, updates over the network including one made to fail on purpose. Since 1 December 2026 also Wi-Fi: joining a network stored from Home Assistant, the stream, updates, recovery after the link was cut, a power cycle, all with no cable (one network, a few hours) |
-| Not possible yet | Giving a camera its first network without a cable. Amazon's Wi-Fi driver cannot be an access point, so a camera that knows no network has no way to be reached. Being worked on |
+| Tested by one person with one phone | Set-up mode: the camera as its own network, the page, the new network joined (2 December 2026) |
 | Tested with recorded data only | Sound detection. (Motion was proven that way first and has since been seen working with a person) |
 | Not tried | A second camera |
 
 The write-up lists everything that is not done, not tested, or known to be weak.
+
+**One part is not in this repository and cannot be.** Set-up mode needs MediaTek's own access point driver for this chip (version 4.0.1.3, the package `mt7628-p4rev-120395` of their SDK for Linux 3.10.14). Its source is MediaTek's; they give it to manufacturers under an agreement and have not published it. This repository holds our changes to it and the build (`tools/apdriver/`), not the source and not the built module. Without the module the image builds and works, without set-up mode. Whether you may use that source is for you to judge; the write-up says more.
 
 ## Documents
 

@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera set-up</title>
+<style>
+:root { color-scheme: light dark; }
+body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; margin: 0; background: #f4f5f7; color: #1c1e21; }
+main { max-width: 30rem; margin: 0 auto; padding: 1rem; }
+h1 { font-size: 1.3rem; margin: 0.6rem 0 0.2rem; }
+p { line-height: 1.45; margin: 0.5rem 0; }
+.small { font-size: 0.9rem; color: #5a6068; }
+.card { background: #fff; border-radius: 10px; padding: 0.9rem; margin: 0.9rem 0; box-shadow: 0 1px 2px rgba(0,0,0,0.12); }
+.note { border-left: 4px solid #c77700; }
+.good { border-left: 4px solid #1a7f37; }
+.bad { border-left: 4px solid #b3261e; }
+ul { list-style: none; margin: 0; padding: 0; }
+li button { display: flex; width: 100%; justify-content: space-between; align-items: center; background: none; border: 0;
+  border-bottom: 1px solid #e3e5e8; padding: 0.75rem 0.2rem; font: inherit; color: inherit; text-align: left; }
+li:last-child button { border-bottom: 0; }
+li button[disabled] { color: #8a9099; }
+li .sig { font-size: 0.85rem; color: #5a6068; white-space: nowrap; margin-left: 0.8rem; }
+label { display: block; font-weight: 600; margin: 0.7rem 0 0.25rem; }
+input[type=text], input[type=password] { width: 100%; box-sizing: border-box; padding: 0.65rem; font: inherit; border: 1px solid #b7bcc3;
+  border-radius: 7px; background: #fff; color: #1c1e21; }
+.row { display: flex; align-items: center; margin-top: 0.5rem; }
+.row input { margin-right: 0.45rem; }
+#join { width: 100%; margin-top: 1rem; padding: 0.8rem; font: inherit; font-weight: 600; color: #fff; background: #0b5fff; border: 0; border-radius: 8px; }
+#join[disabled] { background: #9db8ee; }
+@media (prefers-color-scheme: dark) {
+  body { background: #15171a; color: #e7e9ec; }
+  .card { background: #22252a; box-shadow: none; }
+  .small, li .sig { color: #a2a8b0; }
+  li button { border-bottom-color: #353a41; }
+  input[type=text], input[type=password] { background: #15171a; color: #e7e9ec; border-color: #4a5058; }
+}
+</style>
+</head>
+<body>
+<main>
+<h1>Camera set-up</h1>
+<p class="small" id="who">Connecting to the camera&hellip;</p>
+
+<div class="card bad" id="failed" hidden>
+<p><b>The camera could not join the network it was given last time.</b> The usual reason is a mistyped password. Try again below.</p>
+</div>
+
+<div class="card note" id="full" hidden>
+<p><b>The camera already remembers as many networks as it can.</b> One has to be removed in Home Assistant, or the camera reset
+(hold its button for ten seconds), before another can be added.</p>
+</div>
+
+<div id="form">
+<div class="card">
+<p><b>Which Wi-Fi network should the camera use?</b></p>
+<ul id="list"><li><button disabled>Looking for networks&hellip;</button></li></ul>
+<p class="small">The camera uses 2.4 GHz networks with a password (WPA2). The list is what the camera heard just before your phone joined it; a network that is missing can be typed in below.</p>
+</div>
+
+<div class="card">
+<label for="name">Network name</label>
+<input type="text" id="name" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="32">
+<label for="pass">Password</label>
+<input type="password" id="pass" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="64">
+<div class="row"><input type="checkbox" id="show"><label for="show" style="margin:0;font-weight:400">Show the password</label></div>
+<button id="join" disabled>Join this network</button>
+<p class="small" id="hint"></p>
+<p id="msg"></p>
+</div>
+</div>
+
+<div class="card good" id="done" hidden>
+<p><b>Saved.</b> The camera is restarting and will join <b id="donename"></b>.</p>
+<p>This set-up network disappears now. Put your phone back on your own Wi-Fi; the camera should be on your network within about two minutes,
+and Home Assistant will find it. If Home Assistant asks for the camera's button, press it once.</p>
+<p class="small">If the camera cannot join (a mistyped password, most often), it comes back as this set-up network after about five minutes
+and you can try again.</p>
+</div>
+
+<p class="small">The password is turned into a key and sealed on this phone before it is sent: nobody listening nearby can read it.</p>
+</main>
+
+<script src="/nacl.js"></script>
+<script>
+(function () {
+  "use strict";
+  var state = null, nameHex = "", sent = null, waiting = false, accepted = false;
+  function $(id) { return document.getElementById(id); }
+  function hex(bytes) { var s = "", i; for (i = 0; i < bytes.length; i++) s += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16); return s; }
+  function unhex(s) { var b = new Uint8Array(s.length / 2), i; for (i = 0; i < b.length; i++) b[i] = parseInt(s.substr(2 * i, 2), 16); return b; }
+  function utf8(s) { var e = unescape(encodeURIComponent(s)), b = new Uint8Array(e.length), i; for (i = 0; i < e.length; i++) b[i] = e.charCodeAt(i); return b; }
+  function text(bytes) { var s = "", i; for (i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); try { return decodeURIComponent(escape(s)); } catch (e) { return s; } }
+
+  /* SHA-1, HMAC and PBKDF2 as WPA2 uses them: the key is PBKDF2(password, network name, 4096 rounds, 32 bytes). */
+  function sha1(st, w) {
+    var a = st[0], b = st[1], c = st[2], d = st[3], e = st[4], t, i;
+    for (i = 16; i < 80; i++) { t = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = (t << 1) | (t >>> 31); }
+    for (i = 0; i < 80; i++) {
+      if (i < 20) t = ((b & c) | (~b & d)) + 0x5a827999;
+      else if (i < 40) t = (b ^ c ^ d) + 0x6ed9eba1;
+      else if (i < 60) t = ((b & c) | (b & d) | (c & d)) + 0x8f1bbcdc;
+      else t = (b ^ c ^ d) + 0xca62c1d6;
+      t = (t + ((a << 5) | (a >>> 27)) + e + w[i]) | 0;
+      e = d; d = c; c = (b << 30) | (b >>> 2); b = a; a = t;
+    }
+    st[0] = (st[0] + a) | 0; st[1] = (st[1] + b) | 0; st[2] = (st[2] + c) | 0; st[3] = (st[3] + d) | 0; st[4] = (st[4] + e) | 0;
+  }
+  function fresh() { var s = new Int32Array(5); s[0] = 0x67452301; s[1] = 0xefcdab89 | 0; s[2] = 0x98badcfe | 0; s[3] = 0x10325476; s[4] = 0xc3d2e1f0 | 0; return s; }
+  /* bytes (at most 55) as the last block of a message that had 64 bytes before it */
+  function lastBlock(w, bytes) {
+    var i;
+    for (i = 0; i < 16; i++) w[i] = 0;
+    for (i = 0; i < bytes.length; i++) w[i >> 2] |= bytes[i] << (24 - 8 * (i & 3));
+    w[bytes.length >> 2] |= 0x80 << (24 - 8 * (bytes.length & 3));
+    w[15] = (64 + bytes.length) * 8;
+  }
+  function wpaKey(password, ssid) {
+    var w = new Int32Array(80), inner = fresh(), outer = fresh(), out = new Uint8Array(40), block, i, k, r, u, t, st, salt;
+    for (i = 0; i < 16; i++) w[i] = 0;
+    for (i = 0; i < password.length; i++) w[i >> 2] |= password[i] << (24 - 8 * (i & 3));
+    var key = new Int32Array(16);
+    for (i = 0; i < 16; i++) key[i] = w[i];
+    for (i = 0; i < 16; i++) w[i] = key[i] ^ 0x36363636;
+    sha1(inner, w);
+    for (i = 0; i < 16; i++) w[i] = key[i] ^ 0x5c5c5c5c;
+    sha1(outer, w);
+    function hmac(bytes, words) {
+      var a = new Int32Array(inner), b = new Int32Array(outer), j;
+      if (bytes) lastBlock(w, bytes);
+      else { for (j = 0; j < 5; j++) w[j] = words[j]; w[5] = 0x80000000 | 0; for (j = 6; j < 15; j++) w[j] = 0; w[15] = 672; }
+      sha1(a, w);
+      for (j = 0; j < 5; j++) w[j] = a[j];
+      w[5] = 0x80000000 | 0; for (j = 6; j < 15; j++) w[j] = 0; w[15] = 672;
+      sha1(b, w);
+      return b;
+    }
+    for (block = 1; block <= 2; block++) {
+      salt = new Uint8Array(ssid.length + 4);
+      salt.set(ssid); salt[ssid.length + 3] = block;
+      u = hmac(salt, null);
+      t = new Int32Array(u);
+      for (r = 1; r < 4096; r++) { u = hmac(null, u); for (k = 0; k < 5; k++) t[k] ^= u[k]; }
+      for (k = 0; k < 5; k++) { st = t[k]; i = (block - 1) * 20 + 4 * k; out[i] = st >>> 24; out[i + 1] = (st >>> 16) & 255; out[i + 2] = (st >>> 8) & 255; out[i + 3] = st & 255; }
+    }
+    return out.subarray(0, 32);
+  }
+  window.cloudcamWpaKey = wpaKey; /* for the tests */
+
+  function request(method, path, body, done) {
+    var x = new XMLHttpRequest();
+    x.open(method, path, true);
+    x.timeout = 6000;
+    x.onload = function () { var j = null; try { j = JSON.parse(x.responseText); } catch (e) {} done(x.status, j); };
+    x.onerror = x.ontimeout = function () { done(0, null); };
+    x.send(body);
+  }
+
+  function ready() {
+    var n = nameHex.length / 2, p = $("pass").value, ok = n >= 1 && n <= 32 && (/^[\x20-\x7e]{8,63}$/.test(p) || /^[0-9a-fA-F]{64}$/.test(p));
+    $("join").disabled = !ok || !state || waiting || state.stored >= state.max;
+    $("hint").textContent = p.length > 0 && p.length < 8 ? "A Wi-Fi password has at least eight characters." : "";
+  }
+
+  function pick(h) { nameHex = h; $("name").value = text(unhex(h)); $("pass").focus(); ready(); }
+
+  function render() {
+    var list = $("list"), i, n, li, b, s;
+    $("who").textContent = "You are talking to " + state.name + ".";
+    $("failed").hidden = state.reason !== "failed";
+    $("full").hidden = state.stored < state.max;
+    list.innerHTML = "";
+    for (i = 0; i < state.networks.length; i++) {
+      n = state.networks[i];
+      li = document.createElement("li"); b = document.createElement("button"); s = document.createElement("span");
+      b.appendChild(document.createTextNode(text(unhex(n.ssid))));
+      s.className = "sig";
+      s.textContent = n.usable ? "signal " + n.signal + " %" : "not a kind the camera can join";
+      b.appendChild(s);
+      b.disabled = !n.usable;
+      b.onclick = (function (h) { return function () { pick(h); }; })(n.ssid);
+      li.appendChild(b); list.appendChild(li);
+    }
+    if (!state.networks.length) list.innerHTML = "<li><button disabled>No networks heard yet. You can type the name below.</button></li>";
+    ready();
+  }
+
+  function finished(name) { $("form").hidden = true; $("failed").hidden = true; $("donename").textContent = name; $("done").hidden = false; }
+
+  function poll() {
+    request("GET", "/state", null, function (status, j) {
+      if (status === 200 && j) {
+        state = j;
+        if (waiting && sent !== null && j.seq !== sent) {
+          waiting = false;
+          if (j.result === "stored") { finished($("name").value); return; }
+          $("msg").textContent = "The camera did not store it: " + j.result + ".";
+        }
+        if ($("done").hidden) render();
+      } else if (waiting && accepted) {
+        /* the camera took it and has gone: it stores the network and restarts within seconds */
+        waiting = false; finished($("name").value); return;
+      }
+      setTimeout(poll, waiting ? 1000 : 4000);
+    });
+  }
+
+  $("name").oninput = function () { nameHex = hex(utf8($("name").value)); $("msg").textContent = ""; ready(); };
+  $("pass").oninput = function () { $("msg").textContent = ""; ready(); };
+  $("show").onchange = function () { $("pass").type = $("show").checked ? "text" : "password"; };
+  $("join").onclick = function () {
+    var p = $("pass").value, key, plain, pair, nonce, box;
+    $("join").disabled = true; $("msg").textContent = "Working out the key…";
+    setTimeout(function () {
+      key = /^[0-9a-fA-F]{64}$/.test(p) ? p.toLowerCase() : hex(wpaKey(utf8(p), unhex(nameHex)));
+      plain = utf8("add\n" + state.seq + "\n" + nameHex + "\n" + key);
+      pair = nacl.box.keyPair(); nonce = nacl.randomBytes(24);
+      box = nacl.box(plain, nonce, unhex(state.key), pair.secretKey);
+      sent = state.seq; waiting = true; accepted = false;
+      $("msg").textContent = "Sending it to the camera…";
+      request("POST", "/wifi", hex(pair.publicKey) + "\n" + hex(nonce) + "\n" + hex(box), function (status, j) {
+        if (status === 202) { accepted = true; return; }
+        waiting = false;
+        $("msg").textContent = status === 0 ? "The camera did not answer. Is this phone still on the camera's network? Try again."
+          : "The camera did not take it" + (j && j.error ? ": " + j.error : "") + ".";
+        ready();
+      });
+    }, 30);
+  };
+  poll();
+})();
+</script>
+</body>
+</html>
