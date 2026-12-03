@@ -4,6 +4,12 @@ What changed in each release of the camera's firmware. The release number is wha
 
 Before 1.0 the images had build names, `bench1` to `bench28`; what each of those brought is told in [docs/writeup.md](docs/writeup.md). The Home Assistant integration has its own list in its own repository.
 
+## 1.8
+
+3 December 2026
+
+- `GET /health` has `storage_free` and `storage_size`: how much room is left on the part of the camera's storage that holds its settings and its clips, and how large that part is, in kB. Home Assistant shows the first as **Storage free** (integration 0.17.0).
+
 ## 1.7
 
 2 December 2026

@@ -155,6 +155,10 @@
  *                          null when the chip gives none: only eMMC of
  *                          version 5.0 and later do, and the test unit's is
  *                          4.5),
+ *                          "storage_free": 459000, "storage_size": 499000
+ *                          (from release 1.8: kB free for our files and kB
+ *                          in all on the partition that holds the settings
+ *                          and the clips; null when it cannot be asked),
  *                          "wifi_restarts": 0, "service_restarts": 0,
  *                          "logs_trimmed": 0, "restarts_in_a_row": 0,
  *                          "watchdog_last": "nothing"}
@@ -1020,9 +1024,10 @@ static void health_report(int fd)
 {
 	char watch[700] = "", slot[8] = "null", starts[16] = "null";
 	char network[24], picture[24], storage[24], written[24] = "null", life[8] = "null", wifi_restarts[16], service_restarts[16], trimmed[16], row[16], wlast[180];
+	char data_free[24] = "null", data_size[24] = "null";
 	char line[96], temperature[32] = "null", path[64];
 	long uptime = number_in("/proc/uptime"), free_kb = 0, v, hottest = -1;
-	struct statvfs tmp;
+	struct statvfs tmp, data;
 	int tmp_used = -1, i;
 	FILE *f = fopen("/proc/meminfo", "r");
 
@@ -1043,6 +1048,12 @@ static void health_report(int fd)
 		snprintf(temperature, sizeof(temperature), "%ld.%ld", hottest / 1000, hottest % 1000 / 100);
 	if (statvfs("/tmp", &tmp) == 0 && tmp.f_blocks)
 		tmp_used = (int)(100 - tmp.f_bavail * 100ULL / tmp.f_blocks);
+	/* the partition of the settings and the clips: what the kernel has in
+	 * memory about it, so this asks nothing of the storage itself */
+	if ((statvfs(settings_dir, &data) == 0 || statvfs(clips_dir, &data) == 0) && data.f_blocks) {
+		snprintf(data_free, sizeof(data_free), "%llu", (unsigned long long)data.f_bavail * data.f_frsize / 1024);
+		snprintf(data_size, sizeof(data_size), "%llu", (unsigned long long)data.f_blocks * data.f_frsize / 1024);
+	}
 	if (starts_path) {
 		v = number_in(starts_path);
 		if (v >= 0 && v < 1000000000)
@@ -1100,11 +1111,12 @@ static void health_report(int fd)
 	respond(fd, "200 OK", "",
 		"{\"uptime\": %ld, \"time\": %ld, \"temperature\": %s, \"memory_free\": %ld, \"tmp_used\": %d, "
 		"\"clock_settable\": %s, \"slot\": %s, \"stream_starts\": %s, \"network\": %s, \"picture\": %s, \"storage\": %s, "
-		"\"storage_written\": %s, \"storage_life_used\": %s, "
+		"\"storage_written\": %s, \"storage_life_used\": %s, \"storage_free\": %s, \"storage_size\": %s, "
 		"\"wifi_restarts\": %s, \"service_restarts\": %s, \"logs_trimmed\": %s, \"restarts_in_a_row\": %s, "
 		"\"watchdog_last\": %s}\n",
 		uptime, (long)time(NULL), temperature, free_kb, tmp_used, clock_ours ? "true" : "false", slot, starts,
-		network, picture, storage, written, life, wifi_restarts, service_restarts, trimmed, row, wlast);
+		network, picture, storage, written, life, data_free, data_size, wifi_restarts, service_restarts, trimmed, row,
+		wlast);
 }
 
 /* The camera has no clock that keeps time across a restart and asks no time

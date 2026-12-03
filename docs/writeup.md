@@ -63,7 +63,7 @@ Related pages:
 |---|---|
 | Control of the boot chain | Done. Our RSA key replaces Amazon's in the camera's 1 MB NOR flash chip. That needed the chip off the board once |
 | Bootloader | Our build of Amazon's published U-Boot source, tenth build, in both eMMC bootloader slots. The eighth build is the recovery copy in the NOR |
-| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.7 |
+| Linux | Amazon's kernel 3.10.108, unchanged, with our own ramdisk. Release 1.8 |
 | Video | 1920x1080 H.264 at up to 30 frames/s, encoded by the camera's video chip, served as RTSP with a login |
 | Sound | Microphone as an Opus track. Speaker for announcements. Two-way talk with the video chip's echo canceller |
 | Night vision | Automatic, or forced day or night. Infrared brightness can be fixed |

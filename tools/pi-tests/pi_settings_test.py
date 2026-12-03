@@ -291,8 +291,11 @@ try:
     h = json.loads(text) if code == 200 else {}
     check("health answers", code == 200 and set(h) == {
         "uptime", "time", "temperature", "memory_free", "tmp_used", "clock_settable", "slot", "stream_starts", "network",
-        "picture", "storage", "storage_written", "storage_life_used", "wifi_restarts", "service_restarts", "logs_trimmed",
-        "restarts_in_a_row", "watchdog_last"}, text)
+        "picture", "storage", "storage_written", "storage_life_used", "storage_free", "storage_size", "wifi_restarts",
+        "service_restarts", "logs_trimmed", "restarts_in_a_row", "watchdog_last"}, text)
+    check("health: the settings' partition has a size, and no more free than that",
+          isinstance(h.get("storage_size"), int) and isinstance(h.get("storage_free"), int)
+          and 0 <= h["storage_free"] <= h["storage_size"] and h["storage_size"] > 0, text)
     check("health: without watchd's file and the starts file, their values are null",
           all(h.get(k, 0) is None for k in ("stream_starts", "network", "picture", "storage", "wifi_restarts", "service_restarts",
                                             "logs_trimmed", "restarts_in_a_row", "watchdog_last")), text)
