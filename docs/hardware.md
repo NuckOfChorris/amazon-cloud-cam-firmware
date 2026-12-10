@@ -26,7 +26,7 @@ The story of how these facts were found is in [writeup.md](writeup.md). The proc
 
 ## Chips
 
-Board marking: 30-002557 REV01. The chips were read from photos with the shield lids off. Some were then confirmed by the boot log.
+Board marking: 30-002557 REV01. The chips were read from photos with the shield lids off ([front](photos/board-front.jpg), [back](photos/board-back.jpg)). Some were then confirmed by the boot log.
 
 | Part | Where | What it is | Confirmed by |
 |---|---|---|---|
@@ -44,6 +44,20 @@ Board marking: 30-002557 REV01. The chips were read from photos with the shield 
 
 Other public projects guessed an Ambarella video chip. The photos show that is wrong.
 
+More photos: [the board in its housing, with the back cover and speaker beside it](photos/housing-back-cover.jpg), [the stack from the side](photos/side-stack.jpg), [lens and infrared LED ring](photos/lens-ir-ring.jpg), [back of the sensor board](photos/sensor-board-back.jpg). The label stickers are covered in these pictures.
+
+### A second build of the board
+
+A second camera has the same board with three second-source parts ([back of that board](photos/board-back-second-build.jpg)):
+
+| Part | First unit | Second unit |
+|---|---|---|
+| Memory for the MT7688 | 2 x Winbond W971GG8SS-25 | 2 x Micron, marked `7MM15 D9RZK` |
+| eMMC | SK hynix H26M31001HPR | Samsung KLM4G1FEPD |
+| NOR flash, U703 | Macronix MX25V8035F, identification `c2 23 14` | Winbond W25Q80, identification `ef 40 14` |
+
+The first-stage loader on the NOR chip is byte for byte the same on both units. The NOR tools here know both chips. Nothing beyond reading and writing the NOR chip is proven on the second build: that unit has a hardware fault of its own and has not started yet.
+
 ## Signal path
 
 Sensor board, then GC6500, then USB, then MT7688, then the network. The GC6500 encodes H.264 itself. The MT7688 never encodes or decodes video. Its USB controller is the host for the GC6500, so the camera's micro-USB socket carries power only and has no data function.
@@ -54,7 +68,7 @@ The light sensor, the infrared LEDs and the infrared-cut filter all hang on the 
 
 Ten gold pads in five pairs sit on the front face, between the audio section and the main shield can. In the finished product a foam strip covers them. They are factory fixture pads.
 
-Naming used in this project: pairs 1 to 5 from left to right when looking at the front face. Row **A** is nearest the audio section. Row **B** is nearest the main can. Other projects number the pads differently.
+Naming used in this project: pairs 1 to 5 from left to right when looking at the front face. Row **A** is nearest the audio section. Row **B** is nearest the main can. Other projects number the pads differently. [Photo with the four corner pads named](photos/test-pads.jpg).
 
 No two pads are connected directly. Measured with a multimeter and an oscilloscope:
 
@@ -114,6 +128,8 @@ In fastboot the camera answers ARP but not ping.
 
 U703, Macronix MX25V8035F, 1 MiB, 4 KiB erase sectors, 256-byte pages. Identification bytes `c2 23 14`.
 
+Photos: [where it is on the back of the board](photos/u703-location.jpg), [the corner with U703, the empty footprint U1915 and the memory chips](photos/flash-corner.jpg), [its marking and pin 1 dot](photos/u703-marking.jpg).
+
 ### Pinout
 
 Standard 8-pin SPI NOR pinout. Pin 1 is at the moulded dot.
@@ -135,7 +151,7 @@ The MT7688 has no WP or HOLD function on its SPI port, and no GPIO drives WP#. T
 
 ### The empty footprint U1915
 
-U1915 looks like a second position for the same chip. Its left column (L1 to L4, nearest U703) would be CS#, SO, WP#, GND. Its right column (R1 to R4) would be VCC, HOLD#, SCLK, SI. L4 measured as ground. But the CS# and SO pads measured open, while VCC, SCLK and SI showed readings. So U1915 cannot be used to reach U703's data-out line. A wire has to go on U703 pin 2 itself. Whether the other pads are connected to U703 was not established.
+U1915 looks like a second position for the same chip ([photo with the pads named](photos/u1915-pads.jpg)). Its left column (L1 to L4, nearest U703) would be CS#, SO, WP#, GND. Its right column (R1 to R4) would be VCC, HOLD#, SCLK, SI. L4 measured as ground. But the CS# and SO pads measured open, while VCC, SCLK and SI showed readings. So U1915 cannot be used to reach U703's data-out line. A wire has to go on U703 pin 2 itself. Whether the other pads are connected to U703 was not established.
 
 ### Protection as shipped
 

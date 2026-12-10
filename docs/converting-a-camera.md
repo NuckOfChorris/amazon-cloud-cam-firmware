@@ -161,7 +161,9 @@ Keep a log of every step. Capture the console to a place that is not in a reposi
 
 **GAP:** The record has photos of the opened board but no written steps for opening the housing or removing the shield lids. The microphone is a capsule on a lead with a plug, and the speaker sits in the back cover on two spring contacts. Both come apart from the board when the camera is opened.
 
-The ten test pads are on the front face of the board under a foam strip. See [hardware.md](hardware.md#test-pads).
+Photos of the opened camera: [the board in its housing, back cover and speaker beside it](photos/housing-back-cover.jpg), [front of the board with the shield lid off](photos/board-front.jpg), [back of the board](photos/board-back.jpg).
+
+The ten test pads are on the front face of the board under a foam strip. See [hardware.md](hardware.md#test-pads) and [the photo with the corner pads named](photos/test-pads.jpg).
 
 | Camera pad | Goes to |
 |---|---|
@@ -194,7 +196,7 @@ Do not go on to fastboot experiments. They are not needed for a conversion.
 
 ### B3. Take the NOR chip off and read it
 
-Before the chip comes off, mark its pin 1 corner so that the mark is visible from both faces, and photograph it on the board. The chip is U703 on the back, marked `V80X`.
+Before the chip comes off, mark its pin 1 corner so that the mark is visible from both faces, and photograph it on the board. The chip is U703 on the back, marked `V80X` ([where it is](photos/u703-location.jpg), [its marking and pin 1 dot](photos/u703-marking.jpg)). A second build of the board has a Winbond W25Q80 there instead; see [hardware.md](hardware.md#a-second-build-of-the-board).
 
 Wire it to the Pi's SPI0 port with the Pi powered off:
 
